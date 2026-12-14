@@ -1,5 +1,6 @@
 import { ServiceBroker } from "moleculer";
 import axios from "axios";
+const realAxios = jest.requireActual("axios");
 import ProwlarrService from "../../../services/prowlarr.service";
 
 jest.mock("axios");
@@ -66,7 +67,8 @@ describe("prowlarr service", () => {
 		const arg = mockedAxios.mock.calls[0][0];
 		expect(arg.url).toBe("https://prowl.local:9697/api/v1/search");
 		expect(arg.headers["X-Api-Key"]).toBe("SETTINGS_KEY");
-		expect(arg.params.indexer).toEqual([1, 2]);
+		expect(realAxios.getUri(arg)).toContain("indexerIds=1&indexerIds=2");
+		expect(realAxios.getUri(arg)).not.toContain("indexer=");
 	});
 
 	it("empty indexerIds in settings omits the filter", async () => {
@@ -75,11 +77,83 @@ describe("prowlarr service", () => {
 			"acquisition.prowlarr.indexerIds": [],
 		}));
 		await broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery } });
-		expect(mockedAxios.mock.calls[0][0].params.indexer).toBeUndefined();
+		expect(realAxios.getUri(mockedAxios.mock.calls[0][0])).not.toMatch(/indexer/);
 	});
 
 	it("query indexerIds [] omits the filter", async () => {
 		await broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, indexerIds: [] } });
 		expect(mockedAxios.mock.calls[0][0].params.indexer).toBeUndefined();
+	});
+
+	const uri = () => realAxios.getUri(mockedAxios.mock.calls[0][0]);
+	const withIds = async (ids: any) => {
+		settingsGet.mockImplementation(async () => ({ ...settings, "acquisition.prowlarr.indexerIds": ids }));
+		await broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery } });
+		return uri();
+	};
+
+	it("serializes settings ids [2] and [3,4] as repeated indexerIds", async () => {
+		expect(await withIds([2])).toBe(
+			"https://prowl.local:9697/api/v1/search?query=x&type=search&indexerIds=2&category=true&limit=10&offset=0"
+		);
+		mockedAxios.mockClear();
+		expect(await withIds([3, 4])).toContain("&indexerIds=3&indexerIds=4&");
+	});
+
+	it("normalizes a scalar settings id and drops invalid ones", async () => {
+		expect(await withIds(5)).toContain("indexerIds=5");
+		mockedAxios.mockClear();
+		expect(await withIds("abc")).not.toMatch(/indexer/);
+	});
+
+	it("keeps the legacy `indexer` encoding for caller-supplied ids", async () => {
+		await broker.call("prowlarr.search", {
+			prowlarrQuery: { ...baseQuery, host: "h", port: "1", apiKey: "K", indexerIds: [3, 4] },
+		});
+		const arg = mockedAxios.mock.calls[0][0];
+		expect(arg.params).toEqual(expect.objectContaining({ indexer: false }));
+		expect(arg.paramsSerializer).toBeUndefined();
+	});
+
+	it("coerces a numeric port from settings", async () => {
+		await broker.call("prowlarr.getIndexers", {});
+		expect(mockedAxios.request.mock.calls[0][0].url).toContain(":9697/");
+	});
+
+	it("throws NOT_CONFIGURED naming only the key when hostname or apiKey is unset", async () => {
+		settingsGet.mockImplementation(async () => ({ ...settings, "acquisition.prowlarr.hostname": undefined }));
+		await expect(broker.call("prowlarr.getIndexers", {})).rejects.toMatchObject({
+			type: "NOT_CONFIGURED",
+			code: 422,
+			message: "Prowlarr not configured (acquisition.prowlarr.hostname)",
+		});
+		settingsGet.mockImplementation(async () => ({ ...settings, "acquisition.prowlarr.apiKey": "" }));
+		const e: any = await broker
+			.call("prowlarr.search", { prowlarrQuery: { ...baseQuery } })
+			.catch((x) => x);
+		expect(e.type).toBe("NOT_CONFIGURED");
+		expect(e.message).toBe("Prowlarr not configured (acquisition.prowlarr.apiKey)");
+	});
+
+	it("sanitizes axios errors (no api key in message or JSON)", async () => {
+		const SENTINEL = "SENTINEL_KEY_123";
+		const axiosErr = Object.assign(new Error("Request failed with " + SENTINEL), {
+			config: { headers: { "X-Api-Key": SENTINEL } },
+			request: { _header: SENTINEL },
+			response: { status: 401, data: SENTINEL },
+		});
+		mockedAxios.mockRejectedValue(axiosErr);
+		mockedAxios.request.mockRejectedValue(axiosErr);
+		for (const call of [
+			() => broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery } }),
+			() => broker.call("prowlarr.getIndexers", {}),
+			() => broker.call("prowlarr.connect", { host: "h", port: "1", apiKey: SENTINEL }),
+		]) {
+			const e: any = await call().catch((x) => x);
+			expect(e.message).toBe("Prowlarr request failed (HTTP 401)");
+			expect(e.code).toBe(401);
+			expect(JSON.stringify(e)).not.toContain(SENTINEL);
+			expect(e.message).not.toContain(SENTINEL);
+		}
 	});
 });

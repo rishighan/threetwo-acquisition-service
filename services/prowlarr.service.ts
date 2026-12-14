@@ -1,6 +1,6 @@
 import axios from "axios";
 import type { Context, ServiceBroker } from "moleculer";
-import { Service } from "moleculer";
+import { Errors, Service } from "moleculer";
 
 interface ConnectParams {
 	host?: string;
@@ -57,9 +57,52 @@ async function resolveConnection(
 	const host = p.host || s["acquisition.prowlarr.hostname"];
 	const port = p.port || s["acquisition.prowlarr.port"];
 	const apiKey = p.apiKey || s["acquisition.prowlarr.apiKey"];
+	// Name only the setting key in errors; never include values.
+	if (typeof host !== "string" || host.trim() === "") {
+		throw new Errors.MoleculerClientError(
+			"Prowlarr not configured (acquisition.prowlarr.hostname)",
+			422,
+			"NOT_CONFIGURED"
+		);
+	}
+	if (typeof apiKey !== "string" || apiKey === "") {
+		throw new Errors.MoleculerClientError(
+			"Prowlarr not configured (acquisition.prowlarr.apiKey)",
+			422,
+			"NOT_CONFIGURED"
+		);
+	}
 	const fromQuery = p.indexerIds !== undefined;
-	const indexerIds = fromQuery ? p.indexerIds : s["acquisition.prowlarr.indexerIds"];
-	return { baseUrl: `${protocol}://${host}:${port}`, apiKey, indexerIds, fromQuery };
+	const indexerIds = fromQuery
+		? p.indexerIds
+		: normalizeIds(s["acquisition.prowlarr.indexerIds"]);
+	return { baseUrl: `${protocol}://${host}:${String(port)}`, apiKey, indexerIds, fromQuery };
+}
+
+/** Normalise a settings-sourced indexer list: scalar -> [n], invalid -> undefined. */
+function normalizeIds(v: unknown): number[] | undefined {
+	if (v === undefined || v === null) return undefined;
+	const arr = Array.isArray(v) ? v : [v];
+	const nums = arr.map((x) => (typeof x === "string" && x.trim() === "" ? NaN : Number(x)));
+	if (nums.some((n) => !Number.isFinite(n))) return undefined;
+	return nums;
+}
+
+/**
+ * Run an axios call and rethrow a sanitized error: axios errors carry
+ * config.headers (X-Api-Key), so never forward the original error.
+ */
+async function safeRequest<T>(fn: () => Promise<T>): Promise<T> {
+	try {
+		return await fn();
+	} catch (err: any) {
+		const status = err?.response?.status;
+		throw new Errors.MoleculerError(
+			status ? `Prowlarr request failed (HTTP ${status})` : "Prowlarr request failed",
+			status && status >= 400 && status < 600 ? status : 502,
+			"PROWLARR_REQUEST_FAILED"
+		);
+	}
 }
 
 export default class ProwlarrService extends Service {
@@ -75,13 +118,15 @@ export default class ProwlarrService extends Service {
 					rest: "POST /connect",
 					handler: async (ctx: Context<ConnectParams>) => {
 						const { host, port, apiKey } = ctx.params;
-						const result = await axios.request({
-							url: `http://${host}:${port}/api`,
-							method: "GET",
-							headers: {
-								"X-Api-Key": apiKey,
-							},
-						});
+						const result = await safeRequest(() =>
+							axios.request({
+								url: `http://${host}:${port}/api`,
+								method: "GET",
+								headers: {
+									"X-Api-Key": apiKey,
+								},
+							})
+						);
 						this.logger.info(result.data);
 					},
 				},
@@ -89,13 +134,15 @@ export default class ProwlarrService extends Service {
 					rest: "GET /indexers",
 					handler: async (ctx: Context<ConnectParams>) => {
 						const { baseUrl, apiKey } = await resolveConnection(this.broker, ctx.params);
-						const result = await axios.request({
-							url: `${baseUrl}/api/v1/indexer`,
-							method: "GET",
-							headers: {
-								"X-Api-Key": apiKey,
-							},
-						});
+						const result = await safeRequest(() =>
+							axios.request({
+								url: `${baseUrl}/api/v1/indexer`,
+								method: "GET",
+								headers: {
+									"X-Api-Key": apiKey,
+								},
+							})
+						);
 						return result.data;
 					},
 				},
@@ -115,33 +162,34 @@ export default class ProwlarrService extends Service {
 						const conn = await resolveConnection(this.broker, ctx.params.prowlarrQuery, true);
 						const { baseUrl, apiKey } = conn;
 						const ids = conn.indexerIds;
-						// An empty list means "no filter": omit the indexer param.
-						// Supplied ids keep their existing encoding; settings ids pass through as a list.
-						const indexer =
-							!ids || ids.length === 0
-								? undefined
-								: conn.fromQuery
-								? ids[0]
-									? ids.length === 1
-									: ids
-								: ids;
 						const category = categories[0] ? categories.length === 1 : categories;
-						const result = await axios({
-							url: `${baseUrl}/api/v1/search`,
-							method: "GET",
-							params: {
-								query,
-								type,
-								indexer,
-								category,
-								limit,
-								offset,
-							},
-							headers: {
-								Accept: "application/json",
-								"X-Api-Key": `${apiKey}`,
-							},
-						});
+						const hasIds = !!ids && ids.length > 0;
+						// Caller-supplied ids keep the legacy `indexer` encoding byte-identical.
+						// Settings ids use Prowlarr's `indexerIds`, sent as repeated keys.
+						// An empty list means "no filter": omit the param entirely.
+						const legacyIndexer =
+							hasIds && conn.fromQuery ? (ids![0] ? ids!.length === 1 : ids) : undefined;
+						const fromSettings = hasIds && !conn.fromQuery;
+						const result = await safeRequest(() =>
+							axios({
+								url: `${baseUrl}/api/v1/search`,
+								method: "GET",
+								params: {
+									query,
+									type,
+									indexer: legacyIndexer,
+									indexerIds: fromSettings ? ids : undefined,
+									category,
+									limit,
+									offset,
+								},
+								...(fromSettings ? { paramsSerializer: { indexes: null } } : {}),
+								headers: {
+									Accept: "application/json",
+									"X-Api-Key": `${apiKey}`,
+								},
+							})
+						);
 						return result.data;
 					},
 				},
