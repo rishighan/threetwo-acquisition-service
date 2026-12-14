@@ -3,18 +3,18 @@ import type { Context, ServiceBroker } from "moleculer";
 import { Service } from "moleculer";
 
 interface ConnectParams {
-	host: string;
-	port: string;
-	apiKey: string;
+	host?: string;
+	port?: string;
+	apiKey?: string;
 }
 
 interface ProwlarrQuery {
-	host: string;
-	port: string;
-	apiKey: string;
+	host?: string;
+	port?: string;
+	apiKey?: string;
 	query: string;
 	type: string;
-	indexerIds: number[];
+	indexerIds?: number[];
 	categories: number[];
 	limit: number;
 	offset: number;
@@ -22,6 +22,44 @@ interface ProwlarrQuery {
 
 interface SearchParams {
 	prowlarrQuery: ProwlarrQuery;
+}
+
+const SETTING_KEYS = [
+	"acquisition.prowlarr.protocol",
+	"acquisition.prowlarr.hostname",
+	"acquisition.prowlarr.port",
+	"acquisition.prowlarr.apiKey",
+	"acquisition.prowlarr.indexerIds",
+];
+
+interface Resolved {
+	baseUrl: string;
+	apiKey: string;
+	indexerIds?: number[];
+	fromQuery: boolean;
+}
+
+/**
+ * Supplied host/port/apiKey win; any that are omitted are read from the
+ * settings registry. Credentials are never logged.
+ */
+async function resolveConnection(
+	broker: ServiceBroker,
+	p: { host?: string; port?: string; apiKey?: string; indexerIds?: number[] },
+	wantIndexerIds = false
+): Promise<Resolved> {
+	let s: Record<string, any> = {};
+	if (!p.host || !p.port || !p.apiKey || (wantIndexerIds && p.indexerIds === undefined)) {
+		s = (await broker.call("settings.get", { keys: SETTING_KEYS })) as Record<string, any>;
+	}
+	const hostSupplied = !!p.host;
+	const protocol = hostSupplied ? "http" : s["acquisition.prowlarr.protocol"] || "http";
+	const host = p.host || s["acquisition.prowlarr.hostname"];
+	const port = p.port || s["acquisition.prowlarr.port"];
+	const apiKey = p.apiKey || s["acquisition.prowlarr.apiKey"];
+	const fromQuery = p.indexerIds !== undefined;
+	const indexerIds = fromQuery ? p.indexerIds : s["acquisition.prowlarr.indexerIds"];
+	return { baseUrl: `${protocol}://${host}:${port}`, apiKey, indexerIds, fromQuery };
 }
 
 export default class ProwlarrService extends Service {
@@ -50,9 +88,9 @@ export default class ProwlarrService extends Service {
 				getIndexers: {
 					rest: "GET /indexers",
 					handler: async (ctx: Context<ConnectParams>) => {
-						const { host, port, apiKey } = ctx.params;
+						const { baseUrl, apiKey } = await resolveConnection(this.broker, ctx.params);
 						const result = await axios.request({
-							url: `http://${host}:${port}/api/v1/indexer`,
+							url: `${baseUrl}/api/v1/indexer`,
 							method: "GET",
 							headers: {
 								"X-Api-Key": apiKey,
@@ -68,19 +106,28 @@ export default class ProwlarrService extends Service {
 							prowlarrQuery: {
 								indexerIds,
 								categories,
-								host,
-								port,
-								apiKey,
 								query,
 								type,
 								limit,
 								offset,
 							},
 						} = ctx.params;
-						const indexer = indexerIds[0] ? indexerIds.length === 1 : indexerIds;
+						const conn = await resolveConnection(this.broker, ctx.params.prowlarrQuery, true);
+						const { baseUrl, apiKey } = conn;
+						const ids = conn.indexerIds;
+						// An empty list means "no filter": omit the indexer param.
+						// Supplied ids keep their existing encoding; settings ids pass through as a list.
+						const indexer =
+							!ids || ids.length === 0
+								? undefined
+								: conn.fromQuery
+								? ids[0]
+									? ids.length === 1
+									: ids
+								: ids;
 						const category = categories[0] ? categories.length === 1 : categories;
 						const result = await axios({
-							url: `http://${host}:${port}/api/v1/search`,
+							url: `${baseUrl}/api/v1/search`,
 							method: "GET",
 							params: {
 								query,
