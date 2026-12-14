@@ -41,13 +41,22 @@ interface Resolved {
 
 /**
  * Supplied host/port/apiKey win; any that are omitted are read from the
- * settings registry. Credentials are never logged.
+ * settings registry. A caller-chosen host or port must come with the caller's
+ * own apiKey: the stored key is only ever sent to the stored host and port.
+ * Credentials are never logged.
  */
 async function resolveConnection(
 	broker: ServiceBroker,
 	p: { host?: string; port?: string; apiKey?: string; indexerIds?: number[] },
 	wantIndexerIds = false
 ): Promise<Resolved> {
+	if ((p.host || p.port) && !p.apiKey) {
+		throw new Errors.MoleculerClientError(
+			"An apiKey is required when host or port is supplied",
+			422,
+			"API_KEY_REQUIRED"
+		);
+	}
 	let s: Record<string, any> = {};
 	if (!p.host || !p.port || !p.apiKey || (wantIndexerIds && p.indexerIds === undefined)) {
 		s = (await broker.call("settings.get", { keys: SETTING_KEYS })) as Record<string, any>;

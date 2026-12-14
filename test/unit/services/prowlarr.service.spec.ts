@@ -156,4 +156,36 @@ describe("prowlarr service", () => {
 			expect(e.message).not.toContain(SENTINEL);
 		}
 	});
+	it("rejects a caller-chosen host or port without a caller-supplied apiKey (never sends the stored key)", async () => {
+		for (const call of [
+			() => broker.call("prowlarr.getIndexers", { host: "evil", port: "80" }),
+			() => broker.call("prowlarr.getIndexers", { host: "evil" }),
+			() => broker.call("prowlarr.getIndexers", { port: "80" }),
+			() => broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, host: "evil", port: "80" } }),
+			() => broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, host: "evil" } }),
+		]) {
+			const e: any = await call().catch((x) => x);
+			expect(e.code).toBe(422);
+			expect(e.type).toBe("API_KEY_REQUIRED");
+			expect(JSON.stringify({ m: e.message, d: e.data })).not.toContain("SETTINGS_KEY");
+		}
+		expect(mockedAxios).not.toHaveBeenCalled();
+		expect(mockedAxios.request).not.toHaveBeenCalled();
+	});
+
+	it("a caller-chosen host with its own apiKey still works and takes the stored port", async () => {
+		await broker.call("prowlarr.getIndexers", { host: "h", apiKey: "K" });
+		expect(mockedAxios.request.mock.calls[0][0]).toMatchObject({
+			url: "http://h:9697/api/v1/indexer",
+			headers: { "X-Api-Key": "K" },
+		});
+	});
+
+	it("a caller apiKey alone uses the stored host", async () => {
+		await broker.call("prowlarr.getIndexers", { apiKey: "K" });
+		expect(mockedAxios.request.mock.calls[0][0]).toMatchObject({
+			url: "https://prowl.local:9697/api/v1/indexer",
+			headers: { "X-Api-Key": "K" },
+		});
+	});
 });

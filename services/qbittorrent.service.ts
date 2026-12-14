@@ -69,8 +69,9 @@ export default class QBittorrentService extends Service {
 			hooks: {},
 			settings: {},
 			actions: {
+				// Returns the plaintext password: internal only (callable over the bus, not published by the gateway).
 				fetchQbittorrentCredentials: {
-					rest: "GET /fetchQbittorrentCredentials",
+					visibility: "public",
 					// eslint-disable-next-line @typescript-eslint/no-unused-vars
 					handler: async (ctx: Context<Record<string, never>>) => this.broker.call("settings.getSettings", {
 							settingsKey: "bittorrent",
@@ -87,7 +88,8 @@ export default class QBittorrentService extends Service {
 							`${username}`,
 							`${password}`,
 						);
-						this.logger.info(this.meta);
+						// Never log the client: it holds the password.
+						this.logger.info(`qBittorrent client created for ${protocol}://${hostname}:${port}`);
 						if (this.meta) {
 							return { success: true, message: "Logged in successfully" };
 						}
