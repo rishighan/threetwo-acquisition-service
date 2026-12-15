@@ -202,22 +202,6 @@ export default class ProwlarrService extends Service {
 						return result.data;
 					},
 				},
-				ping: {
-					rest: "GET /ping",
-					// eslint-disable-next-line @typescript-eslint/no-unused-vars
-					handler: async (ctx: Context<Record<string, never>>) => {
-						const foo = await axios.request({
-							url: "http://192.168.1.183:9696/ping",
-							method: "GET",
-							headers: {
-								Accept: "application/json",
-								"X-Api-Key": "163ef9a683874f65b53c7be87354b38b",
-							},
-						});
-						this.logger.info(foo.data);
-						return true;
-					},
-				},
 			},
 			methods: {},
 		});
