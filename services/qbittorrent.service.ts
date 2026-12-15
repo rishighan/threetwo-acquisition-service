@@ -128,8 +128,16 @@ export default class QBittorrentService extends Service {
 								message: "Qbittorrent credentials not found.",
 							};
 						} catch (err) {
+							// Never return the raw error: axios/qbittorrent errors carry config, headers and credentials.
+							const e = err as { message?: unknown; code?: unknown };
 							return {
-								error: err,
+								error: {
+									message: String(e?.message ?? "unknown error").replace(
+										/(password|pass|pwd|api_?key|token)=[^&\s]*/gi,
+										"$1=***",
+									),
+									...(e?.code !== undefined ? { code: e.code } : {}),
+								},
 								message:
 									"Qbittorrent credentials not found, please configure them in Settings.",
 							};

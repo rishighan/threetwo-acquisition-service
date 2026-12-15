@@ -65,4 +65,27 @@ describe("qbittorrent service credentials", () => {
 		await broker.call("qbittorrent.loginWithStoredCredentials", {});
 		expect(logged.join("\n")).not.toContain(PW);
 	});
+
+	it("loginWithStoredCredentials returns a sanitized error, never the raw error object", async () => {
+		const raw: any = Object.assign(new Error(`connect failed for password=${PW}`), {
+			code: "ECONNREFUSED",
+			config: { headers: { Authorization: "Bearer TOKEN" }, data: `username=u&password=${PW}` },
+			request: { path: "/login" },
+			response: { status: 403, headers: { "set-cookie": "SID=abc" } },
+		});
+		service.connect = undefined;
+		const spy = jest.spyOn(broker, "call").mockImplementation((async (name: string) => {
+			if (name === "qbittorrent.fetchQbittorrentCredentials") return legacy;
+			if (name === "qbittorrent.connect") throw raw;
+			return undefined;
+		}) as any);
+		const out: any = await service.schema.actions.loginWithStoredCredentials.handler.call(service, {});
+		spy.mockRestore();
+		const dump = JSON.stringify(out);
+		expect(dump).not.toContain(PW);
+		expect(dump).not.toContain("TOKEN");
+		expect(dump).not.toContain("SID=abc");
+		expect(out.error).toEqual({ message: expect.any(String), code: "ECONNREFUSED" });
+		expect(out.message).toBe("Qbittorrent credentials not found, please configure them in Settings.");
+	});
 });
