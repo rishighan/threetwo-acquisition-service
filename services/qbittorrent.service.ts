@@ -88,9 +88,9 @@ export default class QBittorrentService extends Service {
 			hooks: {},
 			settings: {},
 			actions: {
-				// Returns the plaintext password: internal only (callable over the bus, not published by the gateway).
+				// Returns the plaintext password: protected, so only services on this node can call it.
 				fetchQbittorrentCredentials: {
-					visibility: "public",
+					visibility: "protected",
 					// eslint-disable-next-line @typescript-eslint/no-unused-vars
 					handler: async (ctx: Context<Record<string, never>>) => this.broker.call("settings.getSettings", {
 							settingsKey: "bittorrent",

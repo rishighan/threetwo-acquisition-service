@@ -48,9 +48,9 @@ describe("qbittorrent service credentials", () => {
 		await broker.stop();
 	});
 
-	it("fetchQbittorrentCredentials is internal: visibility public, no rest route", () => {
+	it("fetchQbittorrentCredentials is internal: visibility protected, no rest route", () => {
 		const a = service.schema.actions.fetchQbittorrentCredentials;
-		expect(a.visibility).toBe("public");
+		expect(a.visibility).toBe("protected");
 		expect(a.rest).toBeUndefined();
 	});
 
