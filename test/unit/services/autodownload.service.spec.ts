@@ -1,12 +1,15 @@
 import { ServiceBroker } from "moleculer";
 import AutoDownloadService from "../../../services/autodownload.service";
 
+const ON = { "acquisition.autodownload.enabled": true };
+
 describe("autodownload.searchWantedComics", () => {
 	it("pages through the wanted records once and stops at the first short page", async () => {
 		const broker = new ServiceBroker({ logger: false });
 		const service: any = broker.createService(AutoDownloadService);
 		const total = 237;
-		const call = jest.spyOn(broker, "call").mockImplementation((async (_n: string, p: any) => {
+		const call = jest.spyOn(broker, "call").mockImplementation((async (n: string, p: any) => {
+			if (n === "settings.get") return ON;
 			const from = (p.page - 1) * p.limit;
 			return Array.from({ length: Math.max(0, Math.min(p.limit, total - from)) }, (_, i) => ({
 				_id: from + i,
@@ -15,6 +18,7 @@ describe("autodownload.searchWantedComics", () => {
 		const produce = jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
 		await service.actions.searchWantedComics({});
 		expect(call.mock.calls.map(([n, p]) => [n, p])).toEqual([
+			["settings.get", { keys: ["acquisition.autodownload.enabled", "acquisition.autodownload.minScore"] }],
 			["library.getComicsMarkedAsWanted", { page: 1, limit: 100 }],
 			["library.getComicsMarkedAsWanted", { page: 2, limit: 100 }],
 			["library.getComicsMarkedAsWanted", { page: 3, limit: 100 }],
@@ -22,6 +26,17 @@ describe("autodownload.searchWantedComics", () => {
 		const ids = produce.mock.calls.map(([c]: any) => c._id);
 		expect(ids).toHaveLength(total);
 		expect(new Set(ids).size).toBe(total); // each wanted record once
+	});
+
+	it("does nothing when auto-download is off: no wants read, no series expanded, nothing searched", async () => {
+		const broker = new ServiceBroker({ logger: false });
+		const service: any = broker.createService(AutoDownloadService);
+		const call = jest.spyOn(broker, "call").mockImplementation((async (n: string) =>
+			n === "settings.get" ? { "acquisition.autodownload.enabled": false } : [{ _id: "x" }]) as any);
+		const produce = jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
+		expect(await service.actions.searchWantedComics({})).toMatchObject({ success: true });
+		expect(call.mock.calls.map(([n]) => n)).toEqual(["settings.get"]);
+		expect(produce).not.toHaveBeenCalled();
 	});
 });
 
@@ -37,6 +52,7 @@ describe("autodownload: series wants", () => {
 		const broker = new ServiceBroker({ logger: false });
 		const service: any = broker.createService(AutoDownloadService);
 		const call = jest.spyOn(broker, "call").mockImplementation((async (name: string) => {
+			if (name === "settings.get") return ON;
 			if (name === "library.getComicsMarkedAsWanted") return wants;
 			if (name in answers) {
 				if (answers[name] instanceof Error) throw answers[name];

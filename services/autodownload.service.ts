@@ -2,6 +2,7 @@ import type { Producer } from "kafkajs";
 import { Kafka } from "kafkajs";
 import type { Context, ServiceBroker } from "moleculer";
 import { Errors, Service } from "moleculer";
+import { AUTO_KEYS, readAutoSettings } from "../utils/autodownload.utils";
 import { fetchVolumeIssues, isSeriesWant } from "../utils/series.expand.utils";
 import type { WantRecord } from "../utils/wanted.search.utils";
 import { wantKey } from "../utils/wanted.search.utils";
@@ -33,6 +34,12 @@ export default class AutoDownloadService extends Service {
 					// eslint-disable-next-line @typescript-eslint/no-unused-vars
 					handler: async (ctx: Context<Record<string, never>>) => {
 						try {
+							// Design 4.1: with auto-download off, nothing runs: no series expanded, no want searched.
+							const settings = readAutoSettings(await this.broker.call("settings.get", { keys: AUTO_KEYS }));
+							if (!settings.enabled) {
+								this.logger.info("Auto-download is off: no series expanded, no want searched");
+								return { success: true, message: "Auto-download is off: nothing searched." };
+							}
 							/* eslint-disable no-await-in-loop */
 							let page = 1;
 							const limit = this.BATCH_SIZE;
