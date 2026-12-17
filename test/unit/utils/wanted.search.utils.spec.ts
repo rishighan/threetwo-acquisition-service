@@ -2,6 +2,7 @@ import {
 	buildQuery,
 	Candidate,
 	explainScore,
+	isAutoEligible,
 	normaliseNumber,
 	normaliseTitle,
 	parseTitle,
@@ -90,7 +91,7 @@ describe("scoreCandidate: realistic titles", () => {
 	test("the best match scores 99 or 100 and explains itself", () => {
 		const e = explainScore(batman12, dc("Batman 012 (2012) (Digital) (HD).cbz"));
 		expect(e).toEqual({
-			series: 50, number: 25, year: 21, format: 3, available: 1,
+			hasYear: true, series: 50, number: 25, year: 21, format: 3, available: 1,
 			penalties: { wrongYear: 0, offSeries: 0, collection: 0, language: 0 },
 			total: 100, rejected: undefined,
 		});
@@ -109,6 +110,34 @@ describe("scoreCandidate: realistic titles", () => {
 	test("a want without any year never auto-accepts", () => {
 		const noYear = want("Batman", "12");
 		expect(scoreCandidate(noYear, pl("Batman 012 (2012) (Digital) (HQ).cbz"))).toBeLessThan(80);
+	});
+});
+
+describe("isAutoEligible", () => {
+	const on = { enabled: true, minScore: 80 };
+	const low = { enabled: true, minScore: 50 };
+	test("enabled, above the threshold, with a year and the right number", () => {
+		expect(isAutoEligible(batman12, dc("Batman 012 (2012) (Digital).cbz"), on)).toBe(true);
+	});
+	test("no year in the title: never eligible, even with a low threshold", () => {
+		expect(scoreCandidate(batman12, dc("Batman 012.cbz"))).toBeGreaterThanOrEqual(50);
+		expect(explainScore(batman12, dc("Batman 012.cbz")).hasYear).toBe(false);
+		expect(isAutoEligible(batman12, dc("Batman 012.cbz"), low)).toBe(false);
+	});
+	test("disabled", () => {
+		expect(isAutoEligible(batman12, dc("Batman 012 (2012).cbz"), { enabled: false, minScore: 80 })).toBe(false);
+	});
+	test("below the threshold", () => {
+		expect(isAutoEligible(batman12, dc("Batman Beyond 012 (2012).cbz"), on)).toBe(false);
+	});
+	test("wrong number, even with threshold 0", () => {
+		expect(isAutoEligible(batman12, dc("Batman 013 (2012).cbz"), { enabled: true, minScore: 0 })).toBe(false);
+	});
+	test("series and trade wants follow the same year rule", () => {
+		expect(isAutoEligible(sagaSeries, pl("Saga (2012) (Complete)"), low)).toBe(true);
+		expect(isAutoEligible(sagaSeries, pl("Saga Complete (Digital)"), low)).toBe(false);
+		expect(isAutoEligible(sagaTrade, dc("Saga Vol. 1 (2012).cbz"), low)).toBe(true);
+		expect(isAutoEligible(sagaTrade, dc("Saga Vol. 1 (Digital).cbz"), low)).toBe(false);
 	});
 });
 

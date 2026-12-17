@@ -161,6 +161,7 @@ export const explainScore = (want: WantRecord, c: Candidate) => {
 	const wantYears = [w.year, w.startYear].filter((y): y is number => y !== undefined);
 	const gap = Math.min(...t.years.map((y) => Math.min(...wantYears.map((x) => Math.abs(x - y)))));
 	const parts = {
+		hasYear: t.years.length > 0,
 		series: seriesPoints(w.series, t.series),
 		number: !single || (number !== undefined && number === w.number) ? NUMBER_MATCH : 0,
 		year: gap === 0 ? YEAR_EXACT : gap === 1 ? YEAR_CLOSE : 0,
@@ -185,3 +186,12 @@ export const explainScore = (want: WantRecord, c: Candidate) => {
 
 /** Integer 0-100: how sure we are that the candidate is the wanted comic. */
 export const scoreCandidate = (want: WantRecord, c: Candidate) => explainScore(want, c).total;
+
+/**
+ * Auto-download gate. Hard rules on top of the threshold: the title must carry a year (else "Batman 012"
+ * could be any volume's #12; owner decision) and an issue/trade want's number must match. Otherwise: manual pick.
+ */
+export const isAutoEligible = (want: WantRecord, c: Candidate, settings: { enabled: boolean; minScore: number }) => {
+	const e = explainScore(want, c);
+	return settings.enabled && e.hasYear && !e.rejected && e.total >= settings.minScore;
+};
