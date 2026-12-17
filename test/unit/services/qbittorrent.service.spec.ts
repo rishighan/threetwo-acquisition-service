@@ -1,10 +1,12 @@
 import { ServiceBroker } from "moleculer";
 
 const clientCtor = jest.fn();
+const torrentsAdd = jest.fn();
 jest.mock("@robertklep/qbittorrent", () => ({
 	qBittorrentClient: function QB(this: any, url: string, user: string, pass: string) {
 		clientCtor(url, user, pass);
 		this.password = pass;
+		this.torrents = { add: torrentsAdd };
 	},
 }));
 
@@ -109,21 +111,68 @@ describe("assertAllowedUrl", () => {
 	});
 });
 
-describe("qbittorrent.addTorrent url allow-list", () => {
-	it("does not fetch a URL outside the allow-list", async () => {
-		const broker = new ServiceBroker({ logger: false });
+describe("qbittorrent.addTorrent", () => {
+	const URL_WITH_KEY = "http://prowl.local:9696/1/download?apikey=SECRET_KEY";
+	const torrentFile = require("bencode").encode({
+		announce: "http://t/a",
+		info: { name: "a.cbz", "piece length": 16384, pieces: Buffer.alloc(20), length: 1 },
+	});
+	let broker: ServiceBroker;
+	let applyMeta: jest.Mock;
+	let fetchSpy: jest.SpyInstance;
+
+	beforeEach(async () => {
+		torrentsAdd.mockReset().mockResolvedValue("Ok.");
+		applyMeta = jest.fn();
+		broker = new ServiceBroker({ logger: false });
 		broker.createService({
 			name: "settings",
 			actions: { get: async () => ({ "acquisition.prowlarr.hostname": "prowl.local" }), getSettings: async () => legacy },
 		});
+		broker.createService({ name: "library", actions: { applyTorrentDownloadMetadata: applyMeta } });
 		broker.createService(QBittorrentService);
 		await broker.start();
-		const fetchSpy = jest.spyOn(global, "fetch");
+		fetchSpy = jest.spyOn(global, "fetch").mockResolvedValue(new Response(torrentFile));
+	});
+	afterEach(async () => {
+		fetchSpy.mockRestore();
+		await broker.stop();
+	});
+
+	it("does not fetch a URL outside the allow-list", async () => {
 		const e: any = await broker
 			.call("qbittorrent.addTorrent", { torrentToDownload: "http://10.0.0.1/x", comicObjectId: "c" })
 			.catch((x) => x);
 		expect(e.type).toBe("URL_NOT_ALLOWED");
 		expect(fetchSpy).not.toHaveBeenCalled();
-		await broker.stop();
+	});
+
+	it("adds the fetched torrent started, with a timeout and no redirects, and records its info hash", async () => {
+		await broker.call("qbittorrent.addTorrent", { torrentToDownload: URL_WITH_KEY, comicObjectId: "c" });
+		expect(fetchSpy.mock.calls[0][1]).toMatchObject({ redirect: "error", signal: expect.any(AbortSignal) });
+		expect(torrentsAdd).toHaveBeenCalledWith({ torrents: { buffer: Buffer.from(torrentFile) }, paused: false });
+		expect(applyMeta.mock.calls[0][0].params).toMatchObject({ name: "a.cbz", comicObjectId: "c" });
+	});
+
+	it("adds a magnet without fetching, paused when asked", async () => {
+		const magnet = `magnet:?xt=urn:btih:${"a".repeat(40)}&dn=x`;
+		await broker.call("qbittorrent.addTorrent", { torrentToDownload: magnet, comicObjectId: "c", paused: true });
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(torrentsAdd).toHaveBeenCalledWith({ urls: magnet, paused: true });
+		expect(applyMeta.mock.calls[0][0].params.infoHash).toBe("a".repeat(40));
+	});
+
+	it.each([
+		["an HTTP error", () => fetchSpy.mockResolvedValue(new Response("nope", { status: 500 }))],
+		["a non-torrent body", () => fetchSpy.mockResolvedValue(new Response("<html>"))],
+		["a network error", () => fetchSpy.mockRejectedValue(new Error(`failed ${URL_WITH_KEY}`))],
+	])("fails with a sanitized error on %s and adds nothing", async (_, arrange) => {
+		arrange();
+		const e: any = await broker
+			.call("qbittorrent.addTorrent", { torrentToDownload: URL_WITH_KEY, comicObjectId: "c" })
+			.catch((x) => x);
+		expect(e).toMatchObject({ type: "ADD_TORRENT_FAILED", message: "Failed to add torrent" });
+		expect(JSON.stringify(e)).not.toContain("SECRET_KEY");
+		expect(torrentsAdd).not.toHaveBeenCalled();
 	});
 });

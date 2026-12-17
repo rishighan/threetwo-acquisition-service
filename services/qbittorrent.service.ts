@@ -1,4 +1,3 @@
-import { readFileSync, writeFileSync } from "fs";
 import { qBittorrentClient } from "@robertklep/qbittorrent";
 import type { Context, ServiceBroker } from "moleculer";
 import { Errors, Service } from "moleculer";
@@ -47,6 +46,7 @@ interface ConnectParams {
 interface AddTorrentParams {
 	torrentToDownload: string;
 	comicObjectId: string;
+	paused?: boolean;
 }
 
 interface InfoHashesParams {
@@ -183,30 +183,28 @@ export default class QBittorrentService extends Service {
 						const s: Record<string, unknown> = await this.broker.call("settings.get", {
 							keys: ["acquisition.prowlarr.hostname"],
 						});
-						assertAllowedUrl(ctx.params.torrentToDownload, [
+						const { torrentToDownload, comicObjectId, paused = false } = ctx.params;
+						const isMagnet = assertAllowedUrl(torrentToDownload, [
 							String(s["acquisition.prowlarr.hostname"] ?? ""),
 							...(process.env.TORRENT_URL_HOSTS ?? "").split(","),
 						]);
 						try {
 							await this.broker.call("qbittorrent.loginWithStoredCredentials", {});
-							const { torrentToDownload, comicObjectId } = ctx.params;
-							this.logger.info(torrentToDownload);
-							const response = await fetch(torrentToDownload, {
-								method: "GET",
-							});
-							// Read the buffer to a file
-							const buffer = await response.arrayBuffer();
-							writeFileSync(`mithrandir.torrent`, new Uint8Array(buffer));
-							// Add the torrent to qbittorrent's queue, paused.
-							const result = await this.meta.torrents.add({
-								torrents: {
-									buffer: readFileSync("mithrandir.torrent"),
-								},
-								// start this torrent in a paused state (see Torrent type for options)
-								paused: true,
-							});
-							const { name, infoHash, announce } = parseTorrent(
-								readFileSync("mithrandir.torrent"),
+							// Never log the URL: indexer download links carry an API key.
+							let torrent: string | Buffer = torrentToDownload;
+							if (!isMagnet) {
+								// No redirects: they could lead off the allow-list.
+								const response = await fetch(torrentToDownload, {
+									redirect: "error",
+									signal: AbortSignal.timeout(30_000),
+								});
+								if (!response.ok) throw new Error(`HTTP ${response.status}`);
+								torrent = Buffer.from(await response.arrayBuffer());
+							}
+							// Throws when the body is not a torrent (e.g. an HTML error page).
+							const { name, infoHash, announce } = parseTorrent(torrent);
+							const result = await this.meta.torrents.add(
+								isMagnet ? { urls: torrent, paused } : { torrents: { buffer: torrent }, paused },
 							);
 							await this.broker.call("library.applyTorrentDownloadMetadata", {
 								name,
@@ -219,11 +217,10 @@ export default class QBittorrentService extends Service {
 								result,
 							};
 						} catch (err) {
-							this.logger.error(err);
-							return {
-								error: err,
-								message: "Failed to add torrent",
-							};
+							// Never return or log the raw error: it can carry the URL and its API key.
+							const e = err as { code?: unknown; name?: unknown };
+							this.logger.error(`addTorrent failed: ${String(e?.code ?? e?.name ?? "error")}`);
+							throw new Errors.MoleculerError("Failed to add torrent", 502, "ADD_TORRENT_FAILED");
 						}
 					},
 				},
