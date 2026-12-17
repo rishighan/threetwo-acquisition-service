@@ -167,6 +167,18 @@ describe("comicProcessor searchWant", () => {
 		expect(calls("library.setWantedSearch")).toEqual([{ ...LOCG_IDENTITY, outcome: "error", candidates: [] }]);
 	});
 
+	it("a search cut short by the service stop records nothing and downloads nothing", async () => {
+		const { service, calls, result } = setup([], { settings: { "acquisition.autodownload.enabled": true } });
+		const done = service.searchWant(want);
+		await jest.advanceTimersByTimeAsync(0);
+		result(101, "Batman 012 (2012).cbz", "t1");
+		service.kafkaConsumer = { disconnect: jest.fn() };
+		await service.schema.stopped.call(service);
+		expect(await done).toEqual([]);
+		expect(calls("library.setWantedSearch")).toEqual([]);
+		expect(calls("socket.download")).toEqual([]);
+	});
+
 	it("sends no AirDC++ host or credentials to socket.search", async () => {
 		const { service, calls } = setup();
 		const done = service.searchWant(want);

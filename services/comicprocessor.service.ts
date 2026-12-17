@@ -54,6 +54,9 @@ export default class ComicProcessorService extends Service {
 
 	private socketIOInstance!: Socket;
 
+	/** Set on stop: a search cut short by the stop records nothing and downloads nothing. */
+	private stopping = false;
+
 	private searches = createSearchStore(
 		Number(process.env.SEARCH_SETTLE_MS) || SETTLE_MS,
 		Number(process.env.SEARCH_MAX_WAIT_MS) || MAX_WAIT_MS,
@@ -202,6 +205,9 @@ export default class ComicProcessorService extends Service {
 							r.status === "rejected" &&
 							this.logger.warn(`Search source failed: ${r.reason?.message}`),
 					);
+					if (this.stopping) {
+						return [];
+					}
 					const candidates = runs.flatMap((r) =>
 						r.status === "fulfilled" ? r.value : [],
 					);
@@ -310,6 +316,7 @@ export default class ComicProcessorService extends Service {
 				);
 			},
 			async stopped() {
+				this.stopping = true;
 				this.searches.closeAll();
 				await this.kafkaConsumer.disconnect();
 
