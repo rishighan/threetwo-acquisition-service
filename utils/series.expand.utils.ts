@@ -26,11 +26,11 @@ interface IssueList {
 
 /** Per source, the existing metadata action listing a volume's issues, one page at a time. */
 export const ISSUE_LISTS: Record<string, IssueList> = {
-	// Takes no page: it returns the first 100 issues of the volume only (gap: no offset in the meta action).
+	// Pages by offset; with an offset the action returns { issues, total }.
 	comicvine: {
 		action: "comicvine.getIssuesForVolume",
-		params: (volumeId) => ({ volumeId }),
-		read: (res) => ({ items: Array.isArray(res) ? res : [], more: false }),
+		params: (volumeId, page) => ({ volumeId, offset: (page - 1) * PAGE_SIZE }),
+		read: (res, page) => ({ items: res?.issues ?? [], more: page * PAGE_SIZE < (Number(res?.total) || 0) }),
 	},
 	metron: {
 		action: "v1.metron.searchIssues",

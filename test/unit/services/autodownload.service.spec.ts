@@ -52,9 +52,9 @@ describe("autodownload: series wants", () => {
 
 	it("expands a series through its source's issue list and never queues it for a search", async () => {
 		const r = await run([series("comicvine", 1), issueWant], {
-			"comicvine.getIssuesForVolume": [{ id: 101, issue_number: "1", cover_date: "2012-03-01" }, { id: 102, issue_number: "2" }],
+			"comicvine.getIssuesForVolume": { total: 2, issues: [{ id: 101, issue_number: "1", cover_date: "2012-03-01" }, { id: 102, issue_number: "2" }] },
 		});
-		expect(r.calls("comicvine.getIssuesForVolume")).toEqual([{ volumeId: 1 }]);
+		expect(r.calls("comicvine.getIssuesForVolume")).toEqual([{ volumeId: 1, offset: 0 }]);
 		expect(r.calls("library.expandSeriesWant")).toEqual([
 			{
 				source: "comicvine",

@@ -26,13 +26,21 @@ describe("toVolumeIssue", () => {
 describe("fetchVolumeIssues", () => {
 	const issue = (id: number) => ({ id, issue_number: String(id) });
 
-	it("ComicVine: one call to getIssuesForVolume, no paging", async () => {
-		const call = jest.fn(async () => [issue(1), issue(2)]);
-		expect(await fetchVolumeIssues(call, "comicvine", 796)).toEqual([
-			{ id: 1, issueNumber: "1" },
-			{ id: 2, issueNumber: "2" },
+	it("ComicVine: pages of 100 by offset until total is reached", async () => {
+		const call = jest.fn(async (_a: string, p: any) => ({ total: 150, issues: p.offset === 0 ? new Array(100).fill(issue(1)) : [issue(2)] }));
+		const out = await fetchVolumeIssues(call, "comicvine", 796);
+		expect(out).toHaveLength(101);
+		expect(out?.[100]).toEqual({ id: 2, issueNumber: "2" });
+		expect(call.mock.calls).toEqual([
+			["comicvine.getIssuesForVolume", { volumeId: 796, offset: 0 }],
+			["comicvine.getIssuesForVolume", { volumeId: 796, offset: 100 }],
 		]);
-		expect(call.mock.calls).toEqual([["comicvine.getIssuesForVolume", { volumeId: 796 }]]);
+	});
+
+	it("ComicVine: stops at MAX_PAGES for a very long volume", async () => {
+		const call = jest.fn(async () => ({ total: 5000, issues: new Array(100).fill(issue(1)) }));
+		expect(await fetchVolumeIssues(call, "comicvine", 1)).toHaveLength(MAX_PAGES * 100);
+		expect(call).toHaveBeenCalledTimes(MAX_PAGES);
 	});
 
 	it("Metron: follows next until it is null", async () => {
