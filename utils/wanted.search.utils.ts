@@ -216,14 +216,19 @@ export const scoreCandidate = (want: WantRecord, c: Candidate) => explainScore(w
 
 /**
  * Auto-download gate. Hard rules on top of the threshold: only an issue or trade want (an arc or series
- * names no single file: manual pick), the title must carry a year (else "Batman 012" could be any volume's
- * #12; owner decision) and the number must match. Otherwise: manual pick.
+ * names no single file: manual pick), the title must carry a year that agrees with the want's (within one;
+ * else "Batman 012" could be any volume's #12; owner decision, so a want without a year never qualifies)
+ * and the number must match. Otherwise: manual pick.
  */
 export const isAutoEligible = (want: WantRecord, c: Candidate, settings: { enabled: boolean; minScore: number }) => {
 	const kind = wantFacts(want).kind;
 	const e = explainScore(want, c);
 	return (
-		settings.enabled && (kind === "issue" || kind === "trade") && e.hasYear && !e.rejected && e.total >= settings.minScore
+		settings.enabled &&
+		(kind === "issue" || kind === "trade") &&
+		e.year > 0 &&
+		!e.rejected &&
+		e.total >= settings.minScore
 	);
 };
 

@@ -136,6 +136,11 @@ describe("isAutoEligible", () => {
 		expect(explainScore(batman12, dc("Batman 012.cbz")).hasYear).toBe(false);
 		expect(isAutoEligible(batman12, dc("Batman 012.cbz"), low)).toBe(false);
 	});
+	test("the year must agree with the want's, not only be present, even with a low threshold", () => {
+		expect(isAutoEligible(batman12, dc("Batman 012 (1940).cbz"), low)).toBe(false);
+		expect(isAutoEligible(want("Batman", "12"), dc("Batman 012 (2016) (Digital).cbz"), { enabled: true, minScore: 0 })).toBe(false);
+		expect(isAutoEligible(batman12, dc("Batman 012 (2013).cbz"), on)).toBe(true); // off by one still agrees
+	});
 	test("disabled", () => {
 		expect(isAutoEligible(batman12, dc("Batman 012 (2012).cbz"), { enabled: false, minScore: 80 })).toBe(false);
 	});
