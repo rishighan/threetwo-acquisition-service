@@ -138,11 +138,22 @@ describe("isAutoEligible", () => {
 	test("wrong number, even with threshold 0", () => {
 		expect(isAutoEligible(batman12, dc("Batman 013 (2012).cbz"), { enabled: true, minScore: 0 })).toBe(false);
 	});
-	test("series and trade wants follow the same year rule", () => {
-		expect(isAutoEligible(sagaSeries, pl("Saga (2012) (Complete)"), low)).toBe(true);
-		expect(isAutoEligible(sagaSeries, pl("Saga Complete (Digital)"), low)).toBe(false);
+	test("trade wants follow the same year rule", () => {
 		expect(isAutoEligible(sagaTrade, dc("Saga Vol. 1 (2012).cbz"), low)).toBe(true);
 		expect(isAutoEligible(sagaTrade, dc("Saga Vol. 1 (Digital).cbz"), low)).toBe(false);
+	});
+	test("an arc or series want is never eligible: it names no single file (manual pick)", () => {
+		const arc = want("Batman", null, undefined, 2016, "arc");
+		const batman012 = dc("Batman 012 (2016).cbz");
+		expect(isAutoEligible(arc, batman012, { enabled: true, minScore: 0 })).toBe(false);
+		expect(isAutoEligible(sagaSeries, pl("Saga (2012) (Complete)"), low)).toBe(false);
+		expect(isAutoEligible(want("Saga", null, undefined, 2012), pl("Saga (2012) (Complete)"), low)).toBe(false); // no format: derived series
+	});
+	test("an arc earns no issue-number points, so it is listed below the threshold, not as matched", () => {
+		const e = explainScore(want("Batman", null, undefined, 2016, "arc"), dc("Batman 012 (2016).cbz"));
+		expect(e).toMatchObject({ number: 0, rejected: undefined });
+		expect(e.total).toBeGreaterThan(0);
+		expect(e.total).toBeLessThan(80);
 	});
 });
 

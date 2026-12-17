@@ -8,7 +8,8 @@
 export const SERIES_EXACT = 50;
 /** Most a partial series name can earn (token overlap). Half of exact, so a partial name never reaches 80. */
 export const SERIES_PARTIAL = 25;
-/** Issue number equals the wanted one. For issue and trade wants a mismatch is a hard 0, not a low score. */
+/** Issue number equals the wanted one. For issue and trade wants a mismatch is a hard 0, not a low score.
+ * An arc has no number to match, so it never earns these points (an arc tops out below 80). */
 export const NUMBER_MATCH = 25;
 /** A year in the title equals the cover year or the volume start year. 21 so that a title without a year
  * tops out at 79: "Batman 012" with no year could be #12 of any Batman volume. */
@@ -173,7 +174,8 @@ export const explainScore = (want: WantRecord, c: Candidate) => {
 	const parts = {
 		hasYear: t.years.length > 0,
 		series: seriesPoints(w.series, t.series),
-		number: !single || (number !== undefined && number === w.number) ? NUMBER_MATCH : 0,
+		number:
+			w.kind === "series" || (single && number !== undefined && number === w.number) ? NUMBER_MATCH : 0,
 		year: gap === 0 ? YEAR_EXACT : gap === 1 ? YEAR_CLOSE : 0,
 		format:
 			Number(/\.(cbz|cbr|cb7)$/i.test(c.title)) +
@@ -198,12 +200,16 @@ export const explainScore = (want: WantRecord, c: Candidate) => {
 export const scoreCandidate = (want: WantRecord, c: Candidate) => explainScore(want, c).total;
 
 /**
- * Auto-download gate. Hard rules on top of the threshold: the title must carry a year (else "Batman 012"
- * could be any volume's #12; owner decision) and an issue/trade want's number must match. Otherwise: manual pick.
+ * Auto-download gate. Hard rules on top of the threshold: only an issue or trade want (an arc or series
+ * names no single file: manual pick), the title must carry a year (else "Batman 012" could be any volume's
+ * #12; owner decision) and the number must match. Otherwise: manual pick.
  */
 export const isAutoEligible = (want: WantRecord, c: Candidate, settings: { enabled: boolean; minScore: number }) => {
+	const kind = wantFacts(want).kind;
 	const e = explainScore(want, c);
-	return settings.enabled && e.hasYear && !e.rejected && e.total >= settings.minScore;
+	return (
+		settings.enabled && (kind === "issue" || kind === "trade") && e.hasYear && !e.rejected && e.total >= settings.minScore
+	);
 };
 
 /** The fields core's library.setWantedSearch finds this want by (validated there like markWanted). */
