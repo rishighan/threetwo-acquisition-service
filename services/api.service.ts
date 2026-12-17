@@ -23,6 +23,19 @@ interface GraphQLError {
 	message: string;
 }
 
+/** CORS origins from a comma-separated env value; never "*". Defaults to the dev UI. */
+export function allowedOrigins(value = "http://localhost:5173"): string[] {
+	return value.split(",").map((o) => o.trim()).filter((o) => o !== "" && o !== "*");
+}
+
+const corsOrigin = allowedOrigins(process.env.CORS_ORIGINS);
+
+// Only what the UI calls; sibling services use the bus, core uses /acquisition-graphql.
+const PUBLIC_ALIASES = {
+	"POST /prowlarr/search": "prowlarr.search",
+	"POST /qbittorrent/addTorrent": "qbittorrent.addTorrent",
+};
+
 export default class ApiService extends Service {
 	constructor(broker: ServiceBroker) {
 		super(broker);
@@ -35,9 +48,9 @@ export default class ApiService extends Service {
 				routes: [
 					{
 						path: "/api",
-						whitelist: ["**"],
+						whitelist: Object.values(PUBLIC_ALIASES),
 						cors: {
-							origin: "*",
+							origin: corsOrigin,
 							methods: ["GET", "OPTIONS", "POST", "PUT", "DELETE"],
 							allowedHeaders: ["*"],
 							exposedHeaders: [],
@@ -48,8 +61,8 @@ export default class ApiService extends Service {
 						mergeParams: true,
 						authentication: false,
 						authorization: false,
-						autoAliases: true,
-						aliases: {},
+						autoAliases: false,
+						aliases: PUBLIC_ALIASES,
 						callingOptions: {},
 
 						bodyParsers: {
@@ -62,7 +75,7 @@ export default class ApiService extends Service {
 								limit: "1MB",
 							},
 						},
-						mappingPolicy: "all", // Available values: "all", "restrict"
+						mappingPolicy: "restrict",
 						logging: true,
 					},
 
@@ -70,7 +83,7 @@ export default class ApiService extends Service {
 					path: "/acquisition-graphql",
 					whitelist: ["acquisition-graphql.query"],
 					cors: {
-						origin: "*",
+						origin: corsOrigin,
 						methods: ["GET", "POST", "OPTIONS"],
 						allowedHeaders: ["*"],
 						credentials: false,
@@ -117,15 +130,11 @@ export default class ApiService extends Service {
 					mappingPolicy: "restrict",
 					logging: true,
 				},
-
-				{
-					path: "/logs",
-					use: [ApiGateway.serveStatic("logs")],
-				},
 				],
 				log4XXResponses: false,
-				logRequestParams: true,
-				logResponseData: true,
+				// Params can carry indexer URLs with API keys: keep them out of info logs.
+				logRequestParams: "debug",
+				logResponseData: "debug",
 				assets: {
 					folder: "public",
 					// Options to `server-static` module
