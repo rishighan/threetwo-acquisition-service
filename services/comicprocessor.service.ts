@@ -22,6 +22,7 @@ import {
 	fromProwlarr,
 	wantIdentity,
 	wantKey,
+	wantName,
 } from "../utils/wanted.search.utils";
 
 /** One job per wanted record (a core comic doc), produced by autodownload.searchWantedComics. */
@@ -182,6 +183,12 @@ export default class ComicProcessorService extends Service {
 				 * scored and sorted best first.
 				 */
 				searchWant: async (want: WantRecord): Promise<Scored[]> => {
+					if (!wantName(want)) {
+						// Nothing to search by: show it as a failed search instead of failing every run unseen.
+						this.logger.warn(`Skipped ${wantKey(want)}: the want has no series name`);
+						await this.broker.call("library.setWantedSearch", { ...wantIdentity(want), outcome: "error", candidates: [] });
+						return [];
+					}
 					const query = buildQuery(want);
 					const runs = await Promise.allSettled([
 						this.searchDcpp(want, query.dcpp),

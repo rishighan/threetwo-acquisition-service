@@ -7,6 +7,7 @@ import {
 	fromProwlarr,
 	wantIdentity,
 	wantKey,
+	wantName,
 	isAutoEligible,
 	normaliseNumber,
 	normaliseTitle,
@@ -320,6 +321,19 @@ describe("wantIdentity and wantKey", () => {
 		expect(wantIdentity(l)).toMatchObject({ source: "locg", volume: undefined, locgId: "abc" });
 		expect(wantKey(l)).toBe("locg:abc");
 		expect(wantKey(doc({ source: undefined, volume: { name: "x" } }))).toBe("");
+	});
+
+	it("a converted pull-list want has no volume at all: its name comes from the LoCG record", () => {
+		const l: WantRecord = {
+			wanted: { source: "locg", issue: { id: 9912345, issueNumber: "61" } },
+			sourcedMetadata: { locg: { id: "9912345", name: "Saga #61" } },
+			canonicalMetadata: { format: { value: "issue" } },
+		};
+		expect(wantKey(l)).toBe("locg:9912345");
+		expect(wantIdentity(l)).toMatchObject({ source: "locg", kind: "issue", volume: undefined, locgId: "9912345" });
+		expect(wantName(l)).toBe("Saga");
+		expect(buildQuery(l).dcpp).toEqual(["saga 061", "saga 61"]);
+		expect(wantName({ ...l, sourcedMetadata: { locg: { id: "9912345" } } })).toBeUndefined();
 	});
 });
 

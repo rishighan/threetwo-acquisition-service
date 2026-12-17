@@ -47,10 +47,11 @@ export interface WantRecord {
 	wanted: {
 		download?: { kind: string; id: string } | null;
 		source?: string;
-		volume: { id?: number; name: string; start_year?: number | string };
+		/** Absent on a LoCG pull-list want: its name is sourcedMetadata.locg.name ("Saga #61"). */
+		volume?: { id?: number; name: string; start_year?: number | string };
 		issue?: { id?: number; issueNumber?: string; coverDate?: string } | null;
 	};
-	sourcedMetadata?: { locg?: { id?: string } };
+	sourcedMetadata?: { locg?: { id?: string; name?: string } };
 	canonicalMetadata?: {
 		format?: { value?: string };
 		coverDate?: { value?: unknown };
@@ -78,19 +79,24 @@ const yearOf = (v: unknown): number | undefined => {
 	return m ? Number(m[1]) : undefined;
 };
 
+/** The series name to search for: the volume's, else a LoCG want's own name without its "#61" part. */
+export const wantName = (want: WantRecord): string | undefined =>
+	want.wanted.volume?.name || want.sourcedMetadata?.locg?.name?.replace(/#.*$/, "").trim() || undefined;
+
 /** The facts a want is searched and scored by. */
 export const wantFacts = (want: WantRecord) => {
 	const { volume, issue } = want.wanted;
+	const name = wantName(want) ?? "";
 	const cm = want.canonicalMetadata ?? {};
 	const format = cm.format?.value ?? "";
 	const kind = (KINDS.indexOf(format) >= 0 ? format : issue ? "issue" : "series") as WantKind;
 	return {
 		kind,
-		name: volume.name,
-		series: normaliseTitle(volume.name),
+		name,
+		series: normaliseTitle(name),
 		number: issue ? normaliseNumber(issue.issueNumber) : undefined,
 		year: yearOf(issue?.coverDate ?? cm.coverDate?.value),
-		startYear: yearOf(cm.seriesInfo?.startYear ?? volume.start_year),
+		startYear: yearOf(cm.seriesInfo?.startYear ?? volume?.start_year),
 	};
 };
 
@@ -227,7 +233,7 @@ export const wantIdentity = (want: WantRecord) => {
 	return {
 		source,
 		kind: wantFacts(want).kind,
-		volume: volume.id == null ? undefined : { id: volume.id },
+		volume: volume?.id == null ? undefined : { id: volume.id },
 		issue: issue?.id == null ? null : { id: issue.id },
 		locgId: want.sourcedMetadata?.locg?.id,
 	};
@@ -236,7 +242,7 @@ export const wantIdentity = (want: WantRecord) => {
 /** Same key as core's wantedKey: "source:volumeId:issueId", "locg:<id>", or "" when there is none. */
 export const wantKey = (want: WantRecord) => {
 	const { source, volume, issue } = want.wanted;
-	if (source && volume.id != null) return `${source}:${volume.id}:${issue?.id ?? ""}`;
+	if (source && volume?.id != null) return `${source}:${volume.id}:${issue?.id ?? ""}`;
 	const locg = want.sourcedMetadata?.locg?.id;
 	return locg ? `locg:${locg}` : "";
 };

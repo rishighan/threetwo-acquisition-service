@@ -140,6 +140,31 @@ describe("comicProcessor searchWant", () => {
 		expect(calls("library.setWantedSearch")[0].outcome).toBe("found");
 	});
 
+	// A converted pull-list row, as core's convertLocgPullListRow writes it: no wanted.volume.
+	const locgWant = (name?: string) => ({
+		_id: "p1",
+		wanted: { source: "locg", issue: { id: 9912345, issueNumber: "61" } },
+		sourcedMetadata: { locg: { id: "9912345", name, url: "https://leagueofcomicgeeks.com/comic/9912345/saga-61" } },
+		canonicalMetadata: { format: { value: "issue" } },
+	});
+	const LOCG_IDENTITY = { source: "locg", kind: "issue", volume: undefined as undefined, issue: { id: 9912345 }, locgId: "9912345" };
+
+	it("a LoCG pull-list want (no volume) is searched by its own name and recorded by its LoCG id", async () => {
+		const { service, calls } = setup();
+		const done = service.processJob({ comic: locgWant("Saga #61") });
+		await jest.advanceTimersByTimeAsync(10_000);
+		await done;
+		expect(calls("socket.search").map((p) => p.query.query.pattern)).toEqual(["saga 061", "saga 61"]);
+		expect(calls("library.setWantedSearch")).toEqual([{ ...LOCG_IDENTITY, outcome: "none", candidates: [] }]);
+	});
+
+	it("a want with no name at all is not searched: lastSearch error", async () => {
+		const { service, calls } = setup();
+		expect(await service.processJob({ comic: locgWant() })).toEqual([]);
+		expect(calls("socket.search")).toEqual([]);
+		expect(calls("library.setWantedSearch")).toEqual([{ ...LOCG_IDENTITY, outcome: "error", candidates: [] }]);
+	});
+
 	it("sends no AirDC++ host or credentials to socket.search", async () => {
 		const { service, calls } = setup();
 		const done = service.searchWant(want);

@@ -104,7 +104,7 @@ export default class AutoDownloadService extends Service {
 						const issues = await fetchVolumeIssues(
 							(action, params) => this.broker.call(action, params),
 							String(source),
-							Number(volume.id),
+							Number(volume?.id),
 						);
 						if (!issues) {
 							this.logger.warn(`Series ${wantKey(want)}: source ${source} has no issue list, not expanded`);
@@ -112,7 +112,7 @@ export default class AutoDownloadService extends Service {
 						}
 						const r: Expansion = await this.broker.call("library.expandSeriesWant", {
 							source,
-							volume: { id: volume.id },
+							volume: { id: volume?.id },
 							issues,
 						});
 						this.logger.info(
