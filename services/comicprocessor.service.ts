@@ -13,6 +13,7 @@ import {
 	withProwlarrKey,
 } from "../utils/autodownload.utils";
 import { createSearchStore, MAX_WAIT_MS, SETTLE_MS } from "../utils/search.context";
+import { isSeriesWant } from "../utils/series.expand.utils";
 import type { Candidate, Scored, WantRecord } from "../utils/wanted.search.utils";
 import {
 	buildQuery,
@@ -220,6 +221,12 @@ export default class ComicProcessorService extends Service {
 				},
 				processJob: async (job: Job) => {
 					try {
+						// A series is never searched: autodownload expands it into issue wants. A replayed
+						// (fromBeginning) job for a series is dropped here.
+						if (isSeriesWant(job.comic)) {
+							this.logger.info(`Skipped ${wantKey(job.comic)}: a series is not searched, its issues are`);
+							return [];
+						}
 						return await this.searchWant(job.comic);
 					} catch (error) {
 						this.logger.error("Error processing job:", error?.message);

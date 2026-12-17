@@ -24,3 +24,52 @@ describe("autodownload.searchWantedComics", () => {
 		expect(new Set(ids).size).toBe(total); // each wanted record once
 	});
 });
+
+describe("autodownload: series wants", () => {
+	const series = (source: string, id: number) => ({
+		_id: `s${id}`,
+		wanted: { source, volume: { id, name: "Saga" }, issue: null as null },
+		canonicalMetadata: { format: { value: "series" } },
+	});
+	const issueWant = { _id: "i1", wanted: { source: "comicvine", volume: { id: 1, name: "Saga" }, issue: { id: 101 } } };
+
+	const run = async (wants: object[], answers: Record<string, unknown> = {}) => {
+		const broker = new ServiceBroker({ logger: false });
+		const service: any = broker.createService(AutoDownloadService);
+		const call = jest.spyOn(broker, "call").mockImplementation((async (name: string) => {
+			if (name === "library.getComicsMarkedAsWanted") return wants;
+			if (name in answers) {
+				if (answers[name] instanceof Error) throw answers[name];
+				return answers[name];
+			}
+			return { state: "expanded", created: 1, skipped: 0, owned: 0, deferred: 0 };
+		}) as any);
+		const produce = jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
+		await service.actions.searchWantedComics({});
+		const calls = (n: string) => call.mock.calls.filter(([c]) => c === n).map(([, p]) => p);
+		return { calls, produced: produce.mock.calls.map(([c]: any) => c._id) };
+	};
+
+	it("expands a series through its source's issue list and never queues it for a search", async () => {
+		const r = await run([series("comicvine", 1), issueWant], {
+			"comicvine.getIssuesForVolume": [{ id: 101, issue_number: "1", cover_date: "2012-03-01" }, { id: 102, issue_number: "2" }],
+		});
+		expect(r.calls("comicvine.getIssuesForVolume")).toEqual([{ volumeId: 1 }]);
+		expect(r.calls("library.expandSeriesWant")).toEqual([
+			{
+				source: "comicvine",
+				volume: { id: 1 },
+				issues: [{ id: 101, issueNumber: "1", coverDate: "2012-03-01" }, { id: 102, issueNumber: "2" }],
+			},
+		]);
+		expect(r.produced).toEqual(["i1"]);
+	});
+
+	it("skips a source without an issue list, and keeps going when one series fails", async () => {
+		const r = await run([series("locg", 2), series("metron", 3), issueWant], {
+			"v1.metron.searchIssues": new Error("down"),
+		});
+		expect(r.calls("library.expandSeriesWant")).toEqual([]);
+		expect(r.produced).toEqual(["i1"]);
+	});
+});

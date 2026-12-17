@@ -2,21 +2,19 @@ import type { Producer } from "kafkajs";
 import { Kafka } from "kafkajs";
 import type { Context, ServiceBroker } from "moleculer";
 import { Errors, Service } from "moleculer";
+import { fetchVolumeIssues, isSeriesWant } from "../utils/series.expand.utils";
+import type { WantRecord } from "../utils/wanted.search.utils";
+import { wantKey } from "../utils/wanted.search.utils";
 
-interface Issue {
-	id: string;
-	number: number;
-}
+type Comic = WantRecord;
 
-interface Comic {
-	wanted: {
-		markEntireVolumeWanted?: boolean;
-		issues?: Issue[];
-		volume: {
-			id: string;
-			name: string;
-		};
-	};
+/** What core's library.expandSeriesWant returns. */
+interface Expansion {
+	state: string;
+	created: number;
+	skipped: number;
+	owned: number;
+	deferred: number;
 }
 
 export default class AutoDownloadService extends Service {
@@ -63,8 +61,14 @@ export default class AutoDownloadService extends Service {
 								this.logger.info(
 									`Fetched ${comics.length} comics from page ${page}`,
 								);
+								// A series is never searched: it expands into issue wants, which a later page
+								// (or the next run) searches like any other want.
 								for (const comic of comics) {
-									await this.produceJobToKafka(comic);
+									if (isSeriesWant(comic)) {
+										await this.expandSeries(comic);
+									} else {
+										await this.produceJobToKafka(comic);
+									}
 								}
 								page += 1;
 							} while (comics.length === limit);
@@ -86,6 +90,31 @@ export default class AutoDownloadService extends Service {
 				},
 			},
 			methods: {
+				/** List the series' issues from its source and let core add the missing issue wants. Never throws. */
+				expandSeries: async (want: Comic) => {
+					const { source, volume } = want.wanted;
+					try {
+						const issues = await fetchVolumeIssues(
+							(action, params) => this.broker.call(action, params),
+							String(source),
+							Number(volume.id),
+						);
+						if (!issues) {
+							this.logger.warn(`Series ${wantKey(want)}: source ${source} has no issue list, not expanded`);
+							return;
+						}
+						const r: Expansion = await this.broker.call("library.expandSeriesWant", {
+							source,
+							volume: { id: volume.id },
+							issues,
+						});
+						this.logger.info(
+							`Series ${wantKey(want)}: ${r.state}, ${r.created} created, ${r.skipped} already wanted, ${r.owned} owned, ${r.deferred} deferred`,
+						);
+					} catch (error) {
+						this.logger.error(`Series ${wantKey(want)} not expanded: ${error?.message}`);
+					}
+				},
 				produceJobToKafka: async (comic: Comic) => {
 					const job = { comic };
 					try {

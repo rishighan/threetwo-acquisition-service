@@ -132,7 +132,8 @@ const join = (...parts: unknown[]) => parts.filter((p) => p !== undefined && p !
  * Search strings per channel. An issue want sends the padded and the plain number ("batman 012",
  * "batman 12"): files use either. Prowlarr also gets the year, which narrows broad indexer results
  * (indexers cap results); DC++ does not, because DC++ ANDs every term and many files carry no year.
- * Series, arc and trade wants get a volume-level query. Numbers like "-1" or "1/2" are left out of
+ * Arc and trade wants get a volume-level query; series wants are never searched (processJob skips
+ * them, autodownload expands them into issue wants). Numbers like "-1" or "1/2" are left out of
  * the query (a leading "-" can read as an exclusion, "/" cannot be in a file name); the score checks them.
  */
 export const buildQuery = (want: WantRecord) => {

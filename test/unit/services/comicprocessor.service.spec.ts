@@ -226,3 +226,16 @@ describe("comicProcessor.downloadCandidate (manual pick)", () => {
 		expect(s.calls("library.setWantedDownload")).toEqual([]);
 	});
 });
+
+describe("comicProcessor.processJob for a series want", () => {
+	it("never searches a series (its issue wants are searched instead)", async () => {
+		const { service, call } = setup([{ title: "Batman (2011).cbz" }]);
+		const series = {
+			_id: "s1",
+			wanted: { source: "comicvine", volume: { id: 796, name: "Batman" }, issue: null as null },
+			canonicalMetadata: { format: { value: "series" } },
+		};
+		expect(await service.processJob({ comic: series })).toEqual([]);
+		expect(call).not.toHaveBeenCalled();
+	});
+});
