@@ -181,6 +181,15 @@ describe("prowlarr service", () => {
 		});
 	});
 
+	it("connect ignores a caller-chosen host and uses the stored connection", async () => {
+		const out = await broker.call("prowlarr.connect", { host: "evil", port: "80", apiKey: "K" });
+		expect(mockedAxios.request.mock.calls[0][0]).toMatchObject({
+			url: "https://prowl.local:9697/api",
+			headers: { "X-Api-Key": "SETTINGS_KEY" },
+		});
+		expect(out).toEqual({ success: true });
+	});
+
 	it("a caller apiKey alone uses the stored host", async () => {
 		await broker.call("prowlarr.getIndexers", { apiKey: "K" });
 		expect(mockedAxios.request.mock.calls[0][0]).toMatchObject({

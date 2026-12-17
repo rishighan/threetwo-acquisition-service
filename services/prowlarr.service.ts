@@ -125,18 +125,19 @@ export default class ProwlarrService extends Service {
 			actions: {
 				connect: {
 					rest: "POST /connect",
-					handler: async (ctx: Context<ConnectParams>) => {
-						const { host, port, apiKey } = ctx.params;
-						const result = await safeRequest(() =>
+					// Checks the stored connection only: a caller-chosen host would be a request forgery.
+					handler: async () => {
+						const { baseUrl, apiKey } = await resolveConnection(this.broker, {});
+						await safeRequest(() =>
 							axios.request({
-								url: `http://${host}:${port}/api`,
+								url: `${baseUrl}/api`,
 								method: "GET",
 								headers: {
 									"X-Api-Key": apiKey,
 								},
 							})
 						);
-						this.logger.info(result.data);
+						return { success: true };
 					},
 				},
 				getIndexers: {
