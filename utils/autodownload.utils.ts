@@ -37,32 +37,35 @@ export const pickAutoDownload = (
 		.reduce<Scored | null>((best, c) => (best && best.score >= c.score ? best : c), null);
 };
 
-/** Query parameters that carry a credential (Prowlarr's, and direct indexer links'). */
-const SECRET = /^(apikey|api_key|passkey|token|authkey|torrent_pass|rsskey|key)$/i;
+/** A path segment that names a key, or is long enough to be one (hex 16+, base64-like 24+). */
+const KEY_SEGMENT = /^(api_?key|passkey|authkey|rsskey|torrent_pass|token|key)$|^[0-9a-f]{16,}$|^[\w+=-]{24,}$/i;
 
 /**
- * A link safe to store: http(s) without key parameters (Prowlarr re-adds its own key at pick time),
- * a magnet without trackers (a private tracker URL holds a passkey). Anything else: undefined.
+ * The part of a link that is safe to store, by the same allowlist as core's safeLink: a magnet
+ * keeps only `xt` and `dn` (its `tr=` trackers can embed passkeys); an http(s) link keeps no query
+ * and no login, and is dropped when a path segment looks like a key. Anything else: undefined.
+ * A manual pick re-resolves a Prowlarr candidate by its id, so nothing here has to stay downloadable.
  */
-export const storableLink = (link?: string) => {
+export const storableLink = (link = "") => {
+	if (/^magnet:\?/i.test(link)) {
+		const all = new URLSearchParams(link.slice(link.indexOf("?") + 1));
+		const kept = new URLSearchParams();
+		for (const k of ["xt", "dn"]) {
+			const v = all.get(k);
+			if (v) kept.set(k, v);
+		}
+		return kept.has("xt") ? `magnet:?${kept}` : undefined;
+	}
 	let url: URL;
 	try {
-		url = new URL(link ?? "");
+		url = new URL(link);
 	} catch {
 		return undefined;
 	}
-	if (url.protocol === "magnet:") {
-		const xt = url.searchParams.getAll("xt").map((v) => `xt=${encodeURI(v).replace(/[&#]/g, "")}`);
-		const dn = url.searchParams.get("dn");
-		return `magnet:?${[...xt, ...(dn ? [`dn=${encodeURIComponent(dn)}`] : [])].join("&")}`;
-	}
-	if (!["http:", "https:"].includes(url.protocol)) {
-		return undefined;
-	}
-	[...url.searchParams.keys()].filter((k) => SECRET.test(k)).forEach((k) => url.searchParams.delete(k));
-	url.username = "";
-	url.password = "";
-	return url.toString();
+	if (!["http:", "https:"].includes(url.protocol)) return undefined;
+	const segments = url.pathname.split("/").map((p) => decodeURIComponent(p).replace(/\.\w{1,8}$/, ""));
+	if (segments.some((p) => KEY_SEGMENT.test(p))) return undefined;
+	return `${url.protocol}//${url.host}${url.pathname}`;
 };
 
 export const MAX_STORED = 10;

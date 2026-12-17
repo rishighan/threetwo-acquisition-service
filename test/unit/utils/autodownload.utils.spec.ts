@@ -83,13 +83,29 @@ describe("readAutoSettings", () => {
 });
 
 describe("storableLink and toStoredCandidates", () => {
+	const hash = "c12fe1c06bba254a9dc9f519b335aa7c1367a88a";
+	// The same cases as core's safeLink spec: both sides follow one allowlist.
 	it.each([
-		["http://prowlarr:9696/1/download?apikey=SECRET&link=abc&file=x", "http://prowlarr:9696/1/download?link=abc&file=x"],
-		["https://idx.example/dl?PassKey=SECRET&id=1", "https://idx.example/dl?id=1"],
-		["https://idx.example/dl?id=1&authkey=S&torrent_pass=S&rsskey=S&key=S", "https://idx.example/dl?id=1"],
-		["https://user:pw@idx.example/t.torrent?token=SECRET", "https://idx.example/t.torrent"],
-		["magnet:?xt=urn:btih:abc&dn=Batman&tr=http://tracker/announce/SECRET", "magnet:?xt=urn:btih:abc&dn=Batman"],
-		["ftp://idx/x", undefined],
+		// magnets keep only xt and dn: trackers, even with an encoded passkey, are dropped
+		[
+			`magnet:?xt=urn:btih:${hash}&dn=Saga%20007&tr=https%3A%2F%2Ftracker%2Fannounce%3Fpasskey%3DXYZ&xs=http%3A%2F%2Fx%2Fk%3DXYZ`,
+			`magnet:?xt=urn%3Abtih%3A${hash}&dn=Saga+007`,
+		],
+		["magnet:?dn=Saga&tr=http%3A%2F%2Ft%2Fa", undefined],
+		// http(s) links keep no query and no login
+		["http://prowlarr:9696/1/download?apikey=SECRET&link=abc&file=x", "http://prowlarr:9696/1/download"],
+		["https://idx.example/download.php?id=12&torrent_pass=XYZ", "https://idx.example/download.php"],
+		["https://idx.example/torrents.php?action=download&id=1&authkey=A&torrent_pass=B", "https://idx.example/torrents.php"],
+		["https://user:secret@idx.example/dl/12", "https://idx.example/dl/12"],
+		// a path segment that carries a key drops the link
+		["https://idx.example/download/123/0123456789abcdef0123456789abcdef.torrent", undefined],
+		["https://idx.example/rss/passkey/abc/123.torrent", undefined],
+		["https://idx.example/dl/123/key/abc", undefined],
+		["https://idx.example/dl/aGVsbG8td29ybGQtc2VjcmV0LWtleQ==", undefined],
+		[`https://idx.example/torrent/${hash}`, undefined],
+		// other schemes and unparseable links
+		["ftp://idx.example/a.torrent", undefined],
+		["javascript:alert(1)", undefined],
 		["not a url", undefined],
 		[undefined, undefined],
 	])("%s -> %s", (link, expected) => expect(storableLink(link)).toBe(expected));
@@ -114,7 +130,7 @@ describe("storableLink and toStoredCandidates", () => {
 			seeders: 3,
 			size: 4e7,
 			score: 99,
-			link: "http://prowlarr:9696/1/download?link=abc",
+			link: "http://prowlarr:9696/1/download",
 		});
 		expect(JSON.stringify(stored)).not.toMatch(/SECRET|apikey|dropped/);
 	});
