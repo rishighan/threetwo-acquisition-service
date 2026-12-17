@@ -57,13 +57,14 @@ export const storableLink = (link = "") => {
 		return kept.has("xt") ? `magnet:?${kept}` : undefined;
 	}
 	let url: URL;
+	let segments: string[];
 	try {
 		url = new URL(link);
+		segments = url.pathname.split("/").map((p) => decodeURIComponent(p).replace(/\.\w{1,8}$/, ""));
 	} catch {
-		return undefined;
+		return undefined; // unparseable, or a malformed %-encoding: suspicious, dropped
 	}
 	if (!["http:", "https:"].includes(url.protocol)) return undefined;
-	const segments = url.pathname.split("/").map((p) => decodeURIComponent(p).replace(/\.\w{1,8}$/, ""));
 	if (segments.some((p) => KEY_SEGMENT.test(p))) return undefined;
 	return `${url.protocol}//${url.host}${url.pathname}`;
 };

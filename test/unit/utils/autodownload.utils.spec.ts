@@ -109,8 +109,21 @@ describe("storableLink and toStoredCandidates", () => {
 		["ftp://idx.example/a.torrent", undefined],
 		["javascript:alert(1)", undefined],
 		["not a url", undefined],
+		["https://idx.example/a/%E0%A4%A", undefined],
 		[undefined, undefined],
 	])("%s -> %s", (link, expected) => expect(storableLink(link)).toBe(expected));
+
+	it("drops a malformed-encoding link but still stores the want's other candidates", () => {
+		const ranked = [
+			{ source: "prowlarr" as const, title: "Bad", id: "https://idx.example/a/%E0%A4%A", link: "https://idx.example/a/%E0%A4%A", score: 2 },
+			{ source: "prowlarr" as const, title: "Good", id: "g", link: "https://idx.example/dl/12", score: 1 },
+		];
+		const stored = toStoredCandidates(ranked as any);
+		expect(stored.map((c) => [c.title, c.id, c.link])).toEqual([
+			["Bad", undefined, undefined],
+			["Good", "g", "https://idx.example/dl/12"],
+		]);
+	});
 
 	it("keeps the best 10 and only the fields needed to show and start them, never a key", () => {
 		const ranked = Array.from({ length: 12 }, (_, i) => ({
