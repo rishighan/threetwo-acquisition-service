@@ -2,6 +2,7 @@ import { qBittorrentClient } from "@robertklep/qbittorrent";
 import type { Context, ServiceBroker } from "moleculer";
 import { Errors, Service } from "moleculer";
 import parseTorrent from "parse-torrent";
+import { envMs, parsePathMap, pollTorrents, withTimeout } from "../utils/torrent.import.utils";
 
 /**
  * Accept a magnet link, or an http(s) URL whose host is allowed. Returns true for a magnet.
@@ -78,6 +79,10 @@ export default class QBittorrentService extends Service {
 	private meta!: QBittorrentMeta;
 
 	private rid = 0;
+
+	private polling = false;
+
+	private completionPoll?: NodeJS.Timeout;
 
 	// @ts-ignore -- Moleculer requires this constructor signature for service instantiation
 	constructor(broker: ServiceBroker) {
@@ -309,11 +314,45 @@ export default class QBittorrentService extends Service {
 					handler: () => undefined,
 				},
 			},
-			methods: {},
+			methods: {
+				/**
+				 * Completion poll (every TORRENT_POLL_MS): finished torrents of wants are handed to
+				 * core's import, which checks the file landed. One run at a time.
+				 */
+				async pollCompleted() {
+					if (this.polling) return;
+					this.polling = true;
+					const T = 30_000; // The qBittorrent client has no timeout of its own.
+					try {
+						await pollTorrents({
+							listWants: () => this.broker.call("library.listDownloadWants", { kind: "torrent" }),
+							info: async (hashes) => {
+								await this.broker.call("qbittorrent.loginWithStoredCredentials", {});
+								if (!this.meta) throw Object.assign(new Error("not configured"), { code: "NOT_CONFIGURED" });
+								return withTimeout(this.meta.torrents.info({ hashes }), T);
+							},
+							files: (hash) => withTimeout(this.meta.torrents.files(hash), T),
+							importFile: (p) => this.broker.call("library.importDownloadedComic", p, { timeout: 120_000 }),
+							pathMap: parsePathMap(process.env.DOWNLOAD_PATH_MAP),
+							log: (line) => this.logger.info(line),
+						});
+					} catch (err) {
+						// Code only: qBittorrent errors can carry the host and credentials.
+						const e = err as { code?: unknown; name?: unknown };
+						this.logger.warn(`torrent completion poll failed (${String(e?.code ?? e?.name ?? "error")})`);
+					} finally {
+						this.polling = false;
+					}
+				},
+			},
 			started() {
 				this.logger.info(`Initializing rid...`);
 				this.rid = 0;
 				this.logger.info(`rid is ${this.rid}`);
+				this.completionPoll = setInterval(() => this.pollCompleted(), envMs("TORRENT_POLL_MS", 60_000));
+			},
+			stopped() {
+				clearInterval(this.completionPoll);
 			},
 		});
 	}

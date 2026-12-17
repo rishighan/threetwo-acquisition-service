@@ -2,11 +2,13 @@ import { ServiceBroker } from "moleculer";
 
 const clientCtor = jest.fn();
 const torrentsAdd = jest.fn();
+const torrentsInfo = jest.fn();
+const torrentsFiles = jest.fn();
 jest.mock("@robertklep/qbittorrent", () => ({
 	qBittorrentClient: function QB(this: any, url: string, user: string, pass: string) {
 		clientCtor(url, user, pass);
 		this.password = pass;
-		this.torrents = { add: torrentsAdd };
+		this.torrents = { add: torrentsAdd, info: torrentsInfo, files: torrentsFiles };
 	},
 }));
 
@@ -175,5 +177,45 @@ describe("qbittorrent.addTorrent", () => {
 		expect(e).toMatchObject({ type: "ADD_TORRENT_FAILED", message: "Failed to add torrent" });
 		expect(JSON.stringify(e)).not.toContain("SECRET_KEY");
 		expect(torrentsAdd).not.toHaveBeenCalled();
+	});
+});
+
+describe("qbittorrent completion poll", () => {
+	let broker: ServiceBroker;
+	let service: any;
+	const importDownloadedComic = jest.fn(async () => ({ ok: true, state: "imported" }));
+	const listDownloadWants = jest.fn(async () => [{ id: "c12f" }]);
+
+	beforeEach(async () => {
+		torrentsInfo.mockReset().mockResolvedValue([
+			{ hash: "c12f", progress: 1, state: "stalledUP", amount_left: 0, completion_on: 1, save_path: "/downloads" },
+		]);
+		torrentsFiles.mockReset().mockResolvedValue([{ name: "Saga 012.cbz", size: 10, progress: 1 }]);
+		importDownloadedComic.mockClear();
+		broker = new ServiceBroker({ logger: false });
+		broker.createService({ name: "settings", actions: { getSettings: async () => legacy } });
+		broker.createService({ name: "library", actions: { importDownloadedComic, listDownloadWants } });
+		service = broker.createService(QBittorrentService);
+		await broker.start();
+	});
+	afterEach(() => broker.stop());
+
+	it("one torrents.info per run, hands the finished file to core; an overlapping run is skipped", async () => {
+		await Promise.all([service.pollCompleted(), service.pollCompleted()]);
+		expect(listDownloadWants).toHaveBeenCalledTimes(1);
+		expect(torrentsInfo).toHaveBeenCalledTimes(1);
+		expect(torrentsInfo).toHaveBeenCalledWith({ hashes: ["c12f"] });
+		expect(importDownloadedComic).toHaveBeenCalledTimes(1);
+		expect((importDownloadedComic.mock.calls[0] as any)[0].params).toMatchObject({
+			download: { kind: "torrent", id: "c12f" },
+			file: "/downloads/Saga 012.cbz",
+			size: 10,
+		});
+	});
+
+	it("starts the interval on start and clears it on stop", async () => {
+		expect(service.completionPoll).toBeDefined();
+		await broker.stop();
+		expect(service.completionPoll._destroyed).toBe(true);
 	});
 });
