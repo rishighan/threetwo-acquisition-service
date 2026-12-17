@@ -1,4 +1,4 @@
-import { createSearchStore } from "../../../utils/search.context";
+import { createSearchStore, EARLY_MAX_IDS, EARLY_MAX_RESULTS, EARLY_MS } from "../../../utils/search.context";
 import type { Candidate, WantRecord } from "../../../utils/wanted.search.utils";
 
 const want: WantRecord = { wanted: { volume: { name: "Batman" }, issue: { issueNumber: "12" } } };
@@ -64,13 +64,15 @@ describe("createSearchStore", () => {
 		const b = store.open("2", "want-b", want);
 		store.add("1", dc("A.cbz", "x")); // ids compare as strings: 1 and "1" are the same search
 		store.add(2, dc("B.cbz", "y"));
-		store.add(3, dc("stray.cbz", "z"));
+		store.add(3, dc("stray.cbz", "z")); // kept briefly for a search 3 that never opens, then dropped
 		store.add(undefined, dc("untagged.cbz"));
 		await jest.advanceTimersByTimeAsync(10_000);
 		expect((await a).results.map((r) => r.title)).toEqual(["A.cbz"]);
 		expect((await b).results.map((r) => r.title)).toEqual(["B.cbz"]);
-		store.add(1, dc("late.cbz")); // after settle: ignored, nothing re-created
+		store.add(1, dc("late.cbz")); // after settle: no context is re-created
 		expect(store.size()).toBe(0);
+		await jest.advanceTimersByTimeAsync(EARLY_MS);
+		expect(jest.getTimerCount()).toBe(0);
 	});
 
 	it("an update replaces the result with the same id; a null result is ignored", async () => {
@@ -83,10 +85,42 @@ describe("createSearchStore", () => {
 		expect((await p).results).toEqual([{ ...dc("Batman 012.cbz", "t1"), size: 2 }]);
 	});
 
+	it("results that arrive before open are handed to it", async () => {
+		const store = createSearchStore(10_000, 60_000);
+		store.add(7, dc("Batman 012 (2012).cbz", "t1")); // core forwarded it before replying with the id
+		store.add(7, { ...dc("Batman 012 (2012).cbz", "t1"), size: 2 }); // an update replaces it
+		await jest.advanceTimersByTimeAsync(EARLY_MS - 1);
+		const p = store.open(7, "k", want);
+		store.add(7, dc("Batman 012 (2012) other.cbz", "t2"));
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect((await p).results.map((r) => [r.id, r.size])).toEqual([["t1", 2], ["t2", undefined]]);
+		expect(jest.getTimerCount()).toBe(0);
+	});
+
+	it("early results are dropped after EARLY_MS, and kept for a bounded number of ids and results", async () => {
+		const store = createSearchStore(10_000, 60_000);
+		store.add(7, dc("old.cbz", "x"));
+		await jest.advanceTimersByTimeAsync(EARLY_MS);
+		expect(jest.getTimerCount()).toBe(0);
+		const late = store.open(7, "k", want);
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect((await late).results).toEqual([]);
+
+		for (let id = 0; id <= EARLY_MAX_IDS; id += 1) store.add(id, dc("a.cbz", "a"));
+		for (let i = 0; i <= EARLY_MAX_RESULTS; i += 1) store.add(0, dc(`r${i}.cbz`, `r${i}`));
+		expect(jest.getTimerCount()).toBe(EARLY_MAX_IDS);
+		const first = store.open(0, "k", want);
+		const over = store.open(EARLY_MAX_IDS, "k", want);
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect((await first).results).toHaveLength(EARLY_MAX_RESULTS);
+		expect((await over).results).toEqual([]);
+	});
+
 	it("closeAll settles every open search now and clears its timers", async () => {
 		const store = createSearchStore(10_000, 60_000);
 		const a = store.open(1, "a", want);
 		const b = store.open(2, "b", want);
+		store.add(3, dc("early.cbz", "e"));
 		store.closeAll();
 		await expect(Promise.all([a, b])).resolves.toHaveLength(2);
 		expect(store.size()).toBe(0);

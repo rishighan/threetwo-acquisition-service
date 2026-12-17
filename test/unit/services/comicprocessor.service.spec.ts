@@ -124,6 +124,22 @@ describe("comicProcessor searchWant", () => {
 		expect(calls("library.setWantedSearch")[0].outcome).toBe("error");
 	});
 
+	it("keeps a DC++ result that arrives before socket.search replies with its id", async () => {
+		const { service, call, calls } = setup();
+		const answer = call.getMockImplementation()!;
+		call.mockImplementation((async (name: string, p: any) => {
+			const r: any = await answer(name, p);
+			if (name === "socket.search") {
+				service.searches.add(r.searchInstanceId, fromDcpp({ id: `t${r.searchInstanceId}`, name: "Batman 012 (2012).cbz", size: 4e7 }));
+			}
+			return r;
+		}) as any);
+		const done = service.searchWant(want);
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect((await done).map((c: any) => c.searchInstanceId)).toEqual(["101", "102"]);
+		expect(calls("library.setWantedSearch")[0].outcome).toBe("found");
+	});
+
 	it("sends no AirDC++ host or credentials to socket.search", async () => {
 		const { service, calls } = setup();
 		const done = service.searchWant(want);
