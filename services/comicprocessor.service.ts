@@ -173,14 +173,9 @@ export default class ComicProcessorService extends Service {
 							);
 							this.logger.debug(`Issue number: ${issueNumber}, Year: ${issueYear}`);
 
+							// AirDC++ host and credentials are read by socket.search from settings (acquisition.airdcpp.*).
 							await this.broker.call("socket.search", {
 								query: dcppSearchQuery,
-								config: {
-									hostname: "192.168.1.119:5600",
-									protocol: "http",
-									username: "admin",
-									password: "password",
-								},
 								namespace: "/automated",
 							});
 						}
@@ -270,7 +265,7 @@ export default class ComicProcessorService extends Service {
 					},
 				});
 
-				this.socketIOInstance = io("ws://localhost:3001/automated", {
+				this.socketIOInstance = io(`${process.env.SOCKET_SERVICE_URI || "ws://localhost:3001"}/automated`, {
 					transports: ["websocket"],
 					withCredentials: true,
 				});
