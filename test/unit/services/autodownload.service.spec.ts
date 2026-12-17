@@ -81,6 +81,27 @@ describe("autodownload: series wants", () => {
 		expect(r.produced).toEqual(["i1"]);
 	});
 
+	it("expands only after every page is read, so new wants cannot shift the pages", async () => {
+		const broker = new ServiceBroker({ logger: false });
+		const service: any = broker.createService(AutoDownloadService);
+		const page1 = [series("comicvine", 1), ...Array.from({ length: 99 }, (_, i) => ({ ...issueWant, _id: `i${i}` }))];
+		const call = jest.spyOn(broker, "call").mockImplementation((async (name: string, p: any) => {
+			if (name === "settings.get") return ON;
+			if (name === "library.getComicsMarkedAsWanted") return p.page === 1 ? page1 : [];
+			if (name === "comicvine.getIssuesForVolume") return { total: 1, issues: [{ id: 101, issue_number: "1" }] };
+			return { state: "expanded", created: 1, skipped: 0, owned: 0, deferred: 0 };
+		}) as any);
+		jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
+		await service.actions.searchWantedComics({});
+		expect(call.mock.calls.map(([n]) => n)).toEqual([
+			"settings.get",
+			"library.getComicsMarkedAsWanted",
+			"library.getComicsMarkedAsWanted",
+			"comicvine.getIssuesForVolume",
+			"library.expandSeriesWant",
+		]);
+	});
+
 	it("skips a source without an issue list, and keeps going when one series fails", async () => {
 		const r = await run([series("locg", 2), series("metron", 3), issueWant], {
 			"v1.metron.searchIssues": new Error("down"),

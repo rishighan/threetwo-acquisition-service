@@ -44,6 +44,7 @@ export default class AutoDownloadService extends Service {
 							let page = 1;
 							const limit = this.BATCH_SIZE;
 							let comics: Comic[];
+							const series: Comic[] = [];
 							do {
 								comics = await this.broker.call(
 									"library.getComicsMarkedAsWanted",
@@ -68,17 +69,20 @@ export default class AutoDownloadService extends Service {
 								this.logger.info(
 									`Fetched ${comics.length} comics from page ${page}`,
 								);
-								// A series is never searched: it expands into issue wants, which a later page
-								// (or the next run) searches like any other want.
+								// A series is never searched: it expands into issue wants, which the next run searches.
 								for (const comic of comics) {
 									if (isSeriesWant(comic)) {
-										await this.expandSeries(comic);
+										series.push(comic);
 									} else {
 										await this.produceJobToKafka(comic);
 									}
 								}
 								page += 1;
 							} while (comics.length === limit);
+							// Expand only after paging: wants created mid-paging would shift the pages still to read.
+							for (const comic of series) {
+								await this.expandSeries(comic);
+							}
 
 							return {
 								success: true,
