@@ -158,6 +158,15 @@ const seriesPoints = (want: string, got: string) => {
 
 const OFF_SERIES = /\b(annual|special|one shot|oneshot|preview|sketchbook)\b/;
 const COLLECTION = /\b(tpb|omnibus|hardcover)\b/;
+/** A collected edition. "vol"/"volume" count, bare "v3" does not (files use it for an issue's series volume). */
+const TRADE = /\b(tpb|trade paperback|hc|hardcover|omnibus|collected|graphic novel|vol|volume)\b/;
+
+/** A trade want's number in the title: only a titled collection that does not look like a single issue
+ * ("v3 012" is issue 12 of volume 3, "#3" is an issue). Anything else has no trade number. */
+const tradeNumber = (c: Candidate, t: ReturnType<typeof parseTitle>) => {
+	const single = (t.volume !== undefined && t.number !== undefined) || /#\s*\d/.test(c.title);
+	return TRADE.test(normaliseTitle(c.title)) && !single ? t.volume ?? t.number : undefined;
+};
 const LANGUAGES = new Set(
 	"french fr german de deutsch spanish es espanol italian ita it portuguese pt br polish pl dutch nl russian ru japanese jp jpn".split(" "),
 );
@@ -168,7 +177,7 @@ export const explainScore = (want: WantRecord, c: Candidate) => {
 	const t = parseTitle(c.title);
 	const text = normaliseTitle(c.title);
 	const single = w.kind === "issue" || w.kind === "trade";
-	const number = w.kind === "trade" ? t.volume ?? t.number : t.number;
+	const number = w.kind === "trade" ? tradeNumber(c, t) : t.number;
 	const wantYears = [w.year, w.startYear].filter((y): y is number => y !== undefined);
 	const gap = Math.min(...t.years.map((y) => Math.min(...wantYears.map((x) => Math.abs(x - y)))));
 	const parts = {

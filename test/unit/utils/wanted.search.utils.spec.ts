@@ -29,6 +29,7 @@ const pokemon = want("Pokémon Adventures", "12", "2014-05-01", 2009, "issue");
 const batmanRobin = want("Batman & Robin", "1", "2009-08-01", 2009, "issue");
 const sagaTrade = want("Saga", "1", "2012-10-01", 2012, "trade");
 const sagaSeries = want("Saga", null, undefined, 2012, "series");
+const batmanTrade3 = want("Batman", "3", "2016-01-01", 2016, "trade");
 
 const dc = (title: string): Candidate => ({ source: "dc++", title, size: 40e6 });
 const pl = (title: string, seeders = 10): Candidate => ({ source: "prowlarr", title, size: 40e6, seeders });
@@ -84,6 +85,11 @@ const table: [WantRecord, Candidate, Band][] = [
 	[sagaTrade, dc("Saga Vol. 1 (2012) (Digital).cbz"), "accept"],
 	[sagaTrade, pl("Saga v1 TPB (2012)"), "accept"],
 	[sagaTrade, dc("Saga Vol. 2 (2013).cbz"), "zero"],
+	[batmanTrade3, dc("Batman v3 012 (2016).cbz"), "zero"], // issue 12 of volume 3, not a trade
+	[batmanTrade3, pl("Batman TPB #3 (2016)"), "zero"], // "#3" is an issue
+	[batmanTrade3, dc("Batman v3 (2016).cbz"), "zero"], // no trade marker
+	[batmanTrade3, pl("Batman Vol. 3 (2016) (Digital)"), "accept"],
+	[batmanTrade3, pl("Batman v3 TPB (2016)"), "accept"],
 	[sagaSeries, pl("Saga (2012-2018) (Complete) (Digital)"), "accept"],
 	[sagaSeries, dc("Saga 054 (2018).cbz"), "reject"],
 ];
@@ -137,6 +143,10 @@ describe("isAutoEligible", () => {
 	});
 	test("wrong number, even with threshold 0", () => {
 		expect(isAutoEligible(batman12, dc("Batman 013 (2012).cbz"), { enabled: true, minScore: 0 })).toBe(false);
+	});
+	test("a single issue never matches a trade want (review repro)", () => {
+		expect(isAutoEligible(batmanTrade3, dc("Batman v3 012 (2016).cbz"), { enabled: true, minScore: 0 })).toBe(false);
+		expect(explainScore(batmanTrade3, dc("Batman v3 012 (2016).cbz")).rejected).toBe("issue number");
 	});
 	test("trade wants follow the same year rule", () => {
 		expect(isAutoEligible(sagaTrade, dc("Saga Vol. 1 (2012).cbz"), low)).toBe(true);
