@@ -213,9 +213,24 @@ describe("qbittorrent completion poll", () => {
 		});
 	});
 
-	it("starts the interval on start and clears it on stop", async () => {
-		expect(service.completionPoll).toBeDefined();
+	it("polls on an interval after start and never after stop", async () => {
 		await broker.stop();
-		expect(service.completionPoll._destroyed).toBe(true);
+		process.env.TORRENT_POLL_MS = "10";
+		broker = new ServiceBroker({ logger: false });
+		broker.createService({ name: "settings", actions: { getSettings: async () => legacy } });
+		broker.createService({ name: "library", actions: { importDownloadedComic, listDownloadWants } });
+		broker.createService(QBittorrentService);
+		listDownloadWants.mockClear();
+		try {
+			await broker.start();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(listDownloadWants).toHaveBeenCalled();
+			await broker.stop();
+			listDownloadWants.mockClear();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(listDownloadWants).not.toHaveBeenCalled();
+		} finally {
+			delete process.env.TORRENT_POLL_MS;
+		}
 	});
 });
