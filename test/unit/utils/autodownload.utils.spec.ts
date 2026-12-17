@@ -86,6 +86,7 @@ describe("storableLink and toStoredCandidates", () => {
 	it.each([
 		["http://prowlarr:9696/1/download?apikey=SECRET&link=abc&file=x", "http://prowlarr:9696/1/download?link=abc&file=x"],
 		["https://idx.example/dl?PassKey=SECRET&id=1", "https://idx.example/dl?id=1"],
+		["https://idx.example/dl?id=1&authkey=S&torrent_pass=S&rsskey=S&key=S", "https://idx.example/dl?id=1"],
 		["https://user:pw@idx.example/t.torrent?token=SECRET", "https://idx.example/t.torrent"],
 		["magnet:?xt=urn:btih:abc&dn=Batman&tr=http://tracker/announce/SECRET", "magnet:?xt=urn:btih:abc&dn=Batman"],
 		["ftp://idx/x", undefined],

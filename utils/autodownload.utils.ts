@@ -37,8 +37,8 @@ export const pickAutoDownload = (
 		.reduce<Scored | null>((best, c) => (best && best.score >= c.score ? best : c), null);
 };
 
-/** Query parameters that carry a credential. */
-const SECRET = /^(apikey|api_key|passkey|token)$/i;
+/** Query parameters that carry a credential (Prowlarr's, and direct indexer links'). */
+const SECRET = /^(apikey|api_key|passkey|token|authkey|torrent_pass|rsskey|key)$/i;
 
 /**
  * A link safe to store: http(s) without key parameters (Prowlarr re-adds its own key at pick time),
