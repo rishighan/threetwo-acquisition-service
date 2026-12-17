@@ -51,14 +51,13 @@ describe("prowlarr service", () => {
 		});
 	});
 
-	it("search with full params is unchanged", async () => {
+	it("search ignores a caller-chosen host, port and key", async () => {
 		await broker.call("prowlarr.search", {
 			prowlarrQuery: { ...baseQuery, host: "h", port: "1", apiKey: "K", indexerIds: [5] },
 		});
-		expect(settingsGet).not.toHaveBeenCalled();
 		const arg = mockedAxios.mock.calls[0][0];
-		expect(arg.url).toBe("http://h:1/api/v1/search");
-		expect(arg.headers["X-Api-Key"]).toBe("K");
+		expect(arg.url).toBe("https://prowl.local:9697/api/v1/search");
+		expect(arg.headers["X-Api-Key"]).toBe("SETTINGS_KEY");
 		expect(arg.params.indexer).toBe(true);
 	});
 
@@ -161,8 +160,6 @@ describe("prowlarr service", () => {
 			() => broker.call("prowlarr.getIndexers", { host: "evil", port: "80" }),
 			() => broker.call("prowlarr.getIndexers", { host: "evil" }),
 			() => broker.call("prowlarr.getIndexers", { port: "80" }),
-			() => broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, host: "evil", port: "80" } }),
-			() => broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, host: "evil" } }),
 		]) {
 			const e: any = await call().catch((x) => x);
 			expect(e.code).toBe(422);

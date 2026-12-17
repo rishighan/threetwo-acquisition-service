@@ -169,7 +169,8 @@ export default class ProwlarrService extends Service {
 								offset,
 							},
 						} = ctx.params;
-						const conn = await resolveConnection(this.broker, ctx.params.prowlarrQuery, true);
+						// Public action: never a caller-chosen host, port or key (request forgery).
+						const conn = await resolveConnection(this.broker, { indexerIds }, true);
 						const { baseUrl, apiKey } = conn;
 						const ids = conn.indexerIds;
 						const category = categories[0] ? categories.length === 1 : categories;
