@@ -9,7 +9,7 @@ jest.mock("@robertklep/qbittorrent", () => ({
 }));
 
 // eslint-disable-next-line import/first
-import QBittorrentService from "../../../services/qbittorrent.service";
+import QBittorrentService, { assertAllowedUrl } from "../../../services/qbittorrent.service";
 
 const PW = "qb-SECRET-pw";
 const legacy = {
@@ -87,5 +87,43 @@ describe("qbittorrent service credentials", () => {
 		expect(dump).not.toContain("SID=abc");
 		expect(out.error).toEqual({ message: expect.any(String), code: "ECONNREFUSED" });
 		expect(out.message).toBe("Qbittorrent credentials not found, please configure them in Settings.");
+	});
+});
+
+describe("assertAllowedUrl", () => {
+	const hosts = ["prowl.local", " Indexer.Example "];
+	it.each(["magnet:?xt=urn:btih:abc", "http://prowl.local:9696/1/download?x=1", "https://indexer.example/t.torrent"])(
+		"allows %s",
+		(u) => expect(() => assertAllowedUrl(u, hosts)).not.toThrow(),
+	);
+	it.each([
+		"http://169.254.169.254/latest",
+		"http://prowl.local.evil.com/x",
+		"http://evil@127.0.0.1/x",
+		"file:///etc/passwd",
+		"ftp://prowl.local/x",
+		"not a url",
+	])("rejects %s", (u) => expect(() => assertAllowedUrl(u, hosts)).toThrow("Torrent URL is not allowed"));
+	it("rejects everything when no host is configured", () => {
+		expect(() => assertAllowedUrl("http://prowl.local/x", ["", " "])).toThrow();
+	});
+});
+
+describe("qbittorrent.addTorrent url allow-list", () => {
+	it("does not fetch a URL outside the allow-list", async () => {
+		const broker = new ServiceBroker({ logger: false });
+		broker.createService({
+			name: "settings",
+			actions: { get: async () => ({ "acquisition.prowlarr.hostname": "prowl.local" }), getSettings: async () => legacy },
+		});
+		broker.createService(QBittorrentService);
+		await broker.start();
+		const fetchSpy = jest.spyOn(global, "fetch");
+		const e: any = await broker
+			.call("qbittorrent.addTorrent", { torrentToDownload: "http://10.0.0.1/x", comicObjectId: "c" })
+			.catch((x) => x);
+		expect(e.type).toBe("URL_NOT_ALLOWED");
+		expect(fetchSpy).not.toHaveBeenCalled();
+		await broker.stop();
 	});
 });

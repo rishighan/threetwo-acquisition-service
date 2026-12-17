@@ -1,8 +1,27 @@
 import { readFileSync, writeFileSync } from "fs";
 import { qBittorrentClient } from "@robertklep/qbittorrent";
 import type { Context, ServiceBroker } from "moleculer";
-import { Service } from "moleculer";
+import { Errors, Service } from "moleculer";
 import parseTorrent from "parse-torrent";
+
+/**
+ * Accept a magnet link, or an http(s) URL whose host is allowed. Returns true for a magnet.
+ * The server fetches http(s) URLs, so anything else would be a request forgery.
+ */
+export function assertAllowedUrl(raw: string, allowedHosts: string[]): boolean {
+	if (typeof raw === "string" && raw.startsWith("magnet:?")) return true;
+	let url: URL | undefined;
+	try {
+		url = new URL(raw);
+	} catch {
+		url = undefined;
+	}
+	const hosts = allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
+	if (!url || !["http:", "https:"].includes(url.protocol) || !hosts.includes(url.hostname.toLowerCase())) {
+		throw new Errors.MoleculerClientError("Torrent URL is not allowed", 422, "URL_NOT_ALLOWED");
+	}
+	return false;
+}
 
 interface QBittorrentCredentials {
 	client: {
@@ -160,6 +179,14 @@ export default class QBittorrentService extends Service {
 				addTorrent: {
 					rest: "POST /addTorrent",
 					handler: async (ctx: Context<AddTorrentParams>) => {
+						// Allowed: the stored Prowlarr host plus TORRENT_URL_HOSTS (comma-separated indexer hosts).
+						const s: Record<string, unknown> = await this.broker.call("settings.get", {
+							keys: ["acquisition.prowlarr.hostname"],
+						});
+						assertAllowedUrl(ctx.params.torrentToDownload, [
+							String(s["acquisition.prowlarr.hostname"] ?? ""),
+							...(process.env.TORRENT_URL_HOSTS ?? "").split(","),
+						]);
 						try {
 							await this.broker.call("qbittorrent.loginWithStoredCredentials", {});
 							const { torrentToDownload, comicObjectId } = ctx.params;
