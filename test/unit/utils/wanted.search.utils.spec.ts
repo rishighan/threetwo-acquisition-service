@@ -2,6 +2,11 @@ import {
 	buildQuery,
 	Candidate,
 	explainScore,
+	finaliseSearch,
+	fromDcpp,
+	fromProwlarr,
+	wantIdentity,
+	wantKey,
 	isAutoEligible,
 	normaliseNumber,
 	normaliseTitle,
@@ -263,5 +268,91 @@ describe("buildQuery", () => {
 		expect(buildQuery(doc)).toEqual({ dcpp: ["saga"], prowlarr: ["saga 2012"] });
 		const issue: WantRecord = { wanted: { volume: { name: "Saga" }, issue: { issueNumber: "3", coverDate: "2012-12-01" } } };
 		expect(buildQuery(issue).dcpp).toEqual(["saga 003", "saga 3"]);
+	});
+});
+
+describe("wantIdentity and wantKey", () => {
+	const doc = (o: Partial<WantRecord["wanted"]>, locg?: string): WantRecord => ({
+		wanted: { source: "comicvine", volume: { id: 796, name: "Batman" }, issue: { id: 1201, issueNumber: "12" }, ...o },
+		sourcedMetadata: locg ? { locg: { id: locg } } : undefined,
+	});
+
+	it("an issue want: the markWanted identity fields and core's key", () => {
+		expect(wantIdentity(doc({}))).toEqual({
+			source: "comicvine",
+			kind: "issue",
+			volume: { id: 796 },
+			issue: { id: 1201 },
+			locgId: undefined,
+		});
+		expect(wantKey(doc({}))).toBe("comicvine:796:1201");
+	});
+
+	it("a series want has no issue", () => {
+		const s = doc({ issue: null });
+		expect(wantIdentity(s)).toMatchObject({ kind: "series", issue: null });
+		expect(wantKey(s)).toBe("comicvine:796:");
+	});
+
+	it("a pull-list want without a volume id is keyed by its LoCG id", () => {
+		const l = doc({ source: "locg", volume: { name: "Batman" } }, "abc");
+		expect(wantIdentity(l)).toMatchObject({ source: "locg", volume: undefined, locgId: "abc" });
+		expect(wantKey(l)).toBe("locg:abc");
+		expect(wantKey(doc({ source: undefined, volume: { name: "x" } }))).toBe("");
+	});
+});
+
+describe("fromDcpp and fromProwlarr", () => {
+	it("maps an AirDC++ grouped result", () => {
+		expect(fromDcpp({ id: "TTH", name: "Batman 012.cbz", size: 4e7, hits: 3 })).toEqual({
+			source: "dc++",
+			title: "Batman 012.cbz",
+			size: 4e7,
+			id: "TTH",
+		});
+	});
+
+	it("maps a Prowlarr item: infoHash first, then guid", () => {
+		expect(fromProwlarr({ title: "Batman 012 (2012)", size: 4e7, seeders: 5, infoHash: "abc", guid: "g" })).toEqual({
+			source: "prowlarr",
+			title: "Batman 012 (2012)",
+			size: 4e7,
+			seeders: 5,
+			id: "abc",
+		});
+		expect(fromProwlarr({ title: "x", guid: "g" })?.id).toBe("g");
+	});
+
+	it.each([undefined, null, {}, { name: 5 }, { title: "only a title" }])("rejects a DC++ result without a name: %p", (r) => {
+		expect(fromDcpp(r)).toBeNull();
+	});
+
+	it("drops non-numeric size and seeders", () => {
+		expect(fromProwlarr({ title: "x", size: "big", seeders: NaN })).toEqual({ source: "prowlarr", title: "x" });
+	});
+});
+
+describe("finaliseSearch", () => {
+	it("scores, removes duplicates and sorts best first; found when any scores above 0", () => {
+		const { outcome, ranked } = finaliseSearch(batman12, [
+			{ ...dc("Batman 013 (2012).cbz"), id: "c" },
+			{ ...dc("Batman 012.cbz"), id: "b" },
+			{ ...dc("Batman 012 (2012) (Digital).cbz"), id: "a" },
+			{ ...dc("Batman 012 (2012) (Digital).cbz"), id: "a" }, // the same file from the second DC++ query
+			pl("Batman 012 (2012) (Digital).cbz"), // another source: kept
+		]);
+		expect(outcome).toBe("found");
+		expect(ranked.map((c) => [c.source, c.id ?? c.title, c.score])).toEqual([
+			["dc++", "a", scoreCandidate(batman12, dc("Batman 012 (2012) (Digital).cbz"))],
+			["prowlarr", "Batman 012 (2012) (Digital).cbz", scoreCandidate(batman12, pl("Batman 012 (2012) (Digital).cbz"))],
+			["dc++", "b", scoreCandidate(batman12, dc("Batman 012.cbz"))],
+			["dc++", "c", 0],
+		]);
+	});
+
+	it("none when nothing scores above 0, error only when every source failed", () => {
+		expect(finaliseSearch(batman12, [dc("Batman 013 (2012).cbz")]).outcome).toBe("none");
+		expect(finaliseSearch(batman12, []).outcome).toBe("none");
+		expect(finaliseSearch(batman12, [], true)).toEqual({ outcome: "error", ranked: [] });
 	});
 });

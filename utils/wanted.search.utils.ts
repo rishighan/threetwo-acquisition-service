@@ -38,9 +38,11 @@ export interface Candidate {
 /** The wanted record from core (comic doc), only the fields used here. */
 export interface WantRecord {
 	wanted: {
-		volume: { name: string; start_year?: number | string };
-		issue?: { issueNumber?: string; coverDate?: string } | null;
+		source?: string;
+		volume: { id?: number; name: string; start_year?: number | string };
+		issue?: { id?: number; issueNumber?: string; coverDate?: string } | null;
 	};
+	sourcedMetadata?: { locg?: { id?: string } };
 	canonicalMetadata?: {
 		format?: { value?: string };
 		coverDate?: { value?: unknown };
@@ -194,4 +196,60 @@ export const scoreCandidate = (want: WantRecord, c: Candidate) => explainScore(w
 export const isAutoEligible = (want: WantRecord, c: Candidate, settings: { enabled: boolean; minScore: number }) => {
 	const e = explainScore(want, c);
 	return settings.enabled && e.hasYear && !e.rejected && e.total >= settings.minScore;
+};
+
+/** The fields core's library.setWantedSearch finds this want by (validated there like markWanted). */
+export const wantIdentity = (want: WantRecord) => {
+	const { source, volume, issue } = want.wanted;
+	return {
+		source,
+		kind: wantFacts(want).kind,
+		volume: volume.id == null ? undefined : { id: volume.id },
+		issue: issue?.id == null ? null : { id: issue.id },
+		locgId: want.sourcedMetadata?.locg?.id,
+	};
+};
+
+/** Same key as core's wantedKey: "source:volumeId:issueId", "locg:<id>", or "" when there is none. */
+export const wantKey = (want: WantRecord) => {
+	const { source, volume, issue } = want.wanted;
+	if (source && volume.id != null) return `${source}:${volume.id}:${issue?.id ?? ""}`;
+	const locg = want.sourcedMetadata?.locg?.id;
+	return locg ? `locg:${locg}` : "";
+};
+
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const idOf = (v: unknown) => (v == null || v === "" ? undefined : String(v));
+
+/** An AirDC++ grouped search result (searchResultAdded/Updated `result`) as a Candidate; null if it has no name. */
+export const fromDcpp = (r: any): Candidate | null =>
+	typeof r?.name === "string" ? { source: "dc++", title: r.name, size: num(r.size), id: idOf(r.id) } : null;
+
+/** A Prowlarr /api/v1/search item as a Candidate; null if it has no title. */
+export const fromProwlarr = (r: any): Candidate | null =>
+	typeof r?.title === "string"
+		? { source: "prowlarr", title: r.title, size: num(r.size), seeders: num(r.seeders), id: idOf(r.infoHash ?? r.guid) }
+		: null;
+
+export interface Scored extends Candidate {
+	score: number;
+}
+export type SearchOutcome = "found" | "none" | "error";
+
+/**
+ * End of a want's search, the same for DC++ and Prowlarr results: drop duplicates (same source and id,
+ * or same title when there is no id), score each, sort best first. Outcome: "found" when any candidate
+ * scores above 0, "error" when every source failed, else "none".
+ */
+export const finaliseSearch = (want: WantRecord, candidates: Candidate[], allFailed = false) => {
+	const seen = new Set<string>();
+	const ranked: Scored[] = candidates
+		.filter((c) => {
+			const k = `${c.source}:${c.id ?? c.title}`;
+			return seen.has(k) ? false : !!seen.add(k);
+		})
+		.map((c) => ({ ...c, score: scoreCandidate(want, c) }))
+		.sort((a, b) => b.score - a.score);
+	const outcome: SearchOutcome = ranked.some((c) => c.score > 0) ? "found" : allFailed ? "error" : "none";
+	return { outcome, ranked };
 };

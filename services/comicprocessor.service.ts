@@ -1,82 +1,47 @@
-import type { Consumer, EachMessagePayload, Producer } from "kafkajs";
+import type { Consumer, EachMessagePayload } from "kafkajs";
 import { Kafka, logLevel } from "kafkajs";
-import { isNil } from "lodash";
 import type { ServiceBroker, ServiceSchema } from "moleculer";
 import { Service } from "moleculer";
 import type { Socket } from "socket.io-client";
 import io from "socket.io-client";
-import stringSimilarity from "string-similarity-alg";
+import { createSearchStore, MAX_WAIT_MS, SETTLE_MS } from "../utils/search.context";
+import type { Candidate, Scored, WantRecord } from "../utils/wanted.search.utils";
+import {
+	buildQuery,
+	finaliseSearch,
+	fromDcpp,
+	fromProwlarr,
+	wantIdentity,
+	wantKey,
+} from "../utils/wanted.search.utils";
 
-interface SearchPayload {
-	id: string;
-	name: string;
-}
-
-interface SearchResult {
-	groupedResult: { entityId: number; payload: SearchPayload };
-	updatedResult: { entityId: number; payload: SearchPayload };
-}
-
-interface Issue {
-	issueNumber?: string;
-	issue_number?: string;
-	coverDate?: string;
-	year?: number;
-}
-
-interface Volume {
-	id: string;
-	name: string;
-}
-
-interface Comic {
-	wanted: {
-		volume: Volume;
-		issues?: Issue[];
-		markEntireVolumeWanted?: boolean;
-	};
-}
-
+/** One job per wanted record (a core comic doc), produced by autodownload.searchWantedComics. */
 interface Job {
-	comic: Comic;
-}
-
-interface Hub {
-	value: string;
+	comic: WantRecord;
 }
 
 interface DirectConnectSettings {
-	client: {
-		hubs: Hub[];
-	};
+	client: { hubs: { value: string }[] };
 }
 
-interface SearchInfo {
-	query: {
-		pattern: string;
-	};
+/** A socket.search event from core: AirDC++ data tagged with the search it belongs to. */
+interface SearchEvent {
+	searchInstanceId: string | number;
+	result?: unknown;
 }
 
-interface SearchesSentData {
-	searchInfo: SearchInfo;
-}
-
-interface RankedResult extends SearchPayload {
-	similarity: number;
-}
+/** Newznab/Torznab category for comics. */
+const COMICS_CATEGORY = 7030;
 
 export default class ComicProcessorService extends Service {
 	private kafkaConsumer!: Consumer;
 
 	private socketIOInstance!: Socket;
 
-	private kafkaProducer!: Producer;
-
-	private prowlarrResultsMap: Map<string, unknown> = new Map();
-
-	private airDCPPSearchResults: Map<number, SearchPayload[]> = new Map();
-
-	private issuesToSearch: Issue[] = [];
+	private searches = createSearchStore(
+		Number(process.env.SEARCH_SETTLE_MS) || SETTLE_MS,
+		Number(process.env.SEARCH_MAX_WAIT_MS) || MAX_WAIT_MS,
+	);
 
 	// @ts-ignore -- Moleculer requires this constructor signature for service instantiation
 	constructor(
@@ -88,139 +53,92 @@ export default class ComicProcessorService extends Service {
 		this.parseServiceSchema({
 			name: "comicProcessor",
 			methods: {
-				parseStringDate: (dateString: string) => {
-					const date = new Date(dateString);
-					return {
-						year: date.getFullYear(),
-						month: date.getMonth() + 1,
-						day: date.getDate(),
-					};
+				/** One DC++ search per query string; each resolves when its own context settles. */
+				searchDcpp: async (want: WantRecord, patterns: string[]): Promise<Candidate[]> => {
+					const settings: DirectConnectSettings = await this.broker.call(
+						"settings.getSettings",
+						{
+							settingsKey: "directConnect",
+						},
+					);
+					const hubs = settings.client.hubs.map((hub) => hub.value);
+					const contexts = await Promise.all(
+						patterns.map(async (pattern) => {
+							// AirDC++ host and credentials are read by socket.search from settings.
+							const { searchInstanceId } = await this.broker.call<
+								{ searchInstanceId: string | number },
+								object
+							>("socket.search", {
+								query: {
+									query: { pattern, extensions: ["cbz", "cbr", "cb7"] },
+									hub_urls: hubs,
+									priority: 5,
+								},
+								namespace: "/automated",
+							});
+							return this.searches.open(searchInstanceId, wantKey(want), want);
+						}),
+					);
+					return contexts.flatMap((ctx) => ctx.results);
 				},
-				rankSearchResults: (results: Map<number, SearchPayload[]>, query: string): RankedResult | null => {
-					// Find the highest-ranked response based on similarity to the search string
-					let highestRankedResult: RankedResult | null = null;
-					let highestSimilarity = -1;
-
-					results.forEach((resultArray) => {
-						resultArray.forEach((result) => {
-							const similarity = stringSimilarity("jaro-winkler").compare(
-								result.name,
-								query,
-							);
-							if (similarity > highestSimilarity) {
-								highestSimilarity = similarity;
-								highestRankedResult = { ...result, similarity };
-							}
-						});
+				/** Prowlarr answers synchronously: no context needed. */
+				searchProwlarr: async (queries: string[]): Promise<Candidate[]> => {
+					const pages = await Promise.all(
+						queries.map((query) =>
+							this.broker.call<unknown[], object>("prowlarr.search", {
+								prowlarrQuery: {
+									query,
+									type: "search",
+									categories: [COMICS_CATEGORY],
+									limit: 100,
+									offset: 0,
+								},
+							}),
+						),
+					);
+					return pages
+						.flat()
+						.map(fromProwlarr)
+						.filter((c): c is Candidate => c !== null);
+				},
+				/**
+				 * Search every source for one want, record wanted.lastSearch in core, and return the
+				 * candidates scored and sorted best first. Downloads nothing.
+				 */
+				searchWant: async (want: WantRecord): Promise<Scored[]> => {
+					const query = buildQuery(want);
+					const runs = await Promise.allSettled([
+						this.searchDcpp(want, query.dcpp),
+						this.searchProwlarr(query.prowlarr),
+					]);
+					runs.forEach(
+						(r) =>
+							r.status === "rejected" &&
+							this.logger.warn(`Search source failed: ${r.reason?.message}`),
+					);
+					const candidates = runs.flatMap((r) =>
+						r.status === "fulfilled" ? r.value : [],
+					);
+					const { outcome, ranked } = finaliseSearch(
+						want,
+						candidates,
+						runs.every((r) => r.status === "rejected"),
+					);
+					await this.broker.call("library.setWantedSearch", {
+						...wantIdentity(want),
+						outcome,
 					});
-
-					return highestRankedResult;
+					this.logger.info(
+						`Searched ${wantKey(want)}: ${outcome}, ${ranked.length} candidates`,
+					);
+					return ranked;
 				},
 				processJob: async (job: Job) => {
 					try {
-						this.logger.info("Processing job:", JSON.stringify(job, null, 2));
-						// Get the hub to search on
-						const settings: DirectConnectSettings = await this.broker.call("settings.getSettings", {
-							settingsKey: "directConnect",
-						});
-						const hubs = settings.client.hubs.map((hub: Hub) => hub.value);
-
-						const { comic } = job;
-						const { volume, issues, markEntireVolumeWanted } = comic.wanted;
-
-						// If entire volume is marked as wanted, get their details from CV
-						if (markEntireVolumeWanted) {
-							const fetchedIssues: Issue[] = await this.broker.call(
-								"comicvine.getIssuesForVolume",
-								{ volumeId: volume.id },
-							);
-							this.issuesToSearch = fetchedIssues;
-							this.logger.info(
-								`The entire volume with id: ${volume.id} was marked as wanted.`,
-							);
-							this.logger.info(`Fetched issues for ${volume.id}:`);
-							this.logger.info(`${this.issuesToSearch.length} issues to search`);
-						} else {
-							// Or proceed with `issues` from the wanted object.
-							this.issuesToSearch = issues || [];
-						}
-
-						/* eslint-disable no-await-in-loop */
-						for (const issue of this.issuesToSearch) {
-							// Query builder for DC++
-							// 1. issue number
-							const issueNumber =
-								issue.issueNumber || issue.issue_number || "";
-							// 2. year
-							const { year } = this.parseStringDate(issue.coverDate || "");
-							const issueYear = year || issue.year || "";
-
-							// 3. Orchestrate the query
-							const dcppSearchQuery = {
-								query: {
-									pattern: `${volume.name
-										.replace(/[^\w\s]/g, "")
-										.replace(/\s+/g, " ")
-										.trim()}`,
-									extensions: ["cbz", "cbr", "cb7"],
-								},
-								hub_urls: hubs,
-								priority: 5,
-							};
-							this.logger.info(
-								"DC++ search query:",
-								JSON.stringify(dcppSearchQuery, null, 4),
-							);
-							this.logger.debug(`Issue number: ${issueNumber}, Year: ${issueYear}`);
-
-							// AirDC++ host and credentials are read by socket.search from settings (acquisition.airdcpp.*).
-							await this.broker.call("socket.search", {
-								query: dcppSearchQuery,
-								namespace: "/automated",
-							});
-						}
-						/* eslint-enable no-await-in-loop */
+						return await this.searchWant(job.comic);
 					} catch (error) {
-						this.logger.error("Error processing job:", error);
-					}
-				},
-				produceResultsToKafka: async (query: string): Promise<void> => {
-					try {
-						/*
-							Match and rank
-						*/
-						const finalResult = this.rankSearchResults(
-							this.airDCPPSearchResults,
-							query,
-						);
-						/*
-							Kafka messages need to be in a format that can be serialized to JSON, 
-							and a Map is not directly serializable in a way that retains its structure, 
-							hence why we use Object.fromEntries
-						*/
-						await this.kafkaProducer.send({
-							topic: "comic-search-results",
-							messages: [
-								{
-									value: JSON.stringify(finalResult),
-								},
-							],
-						});
-						this.logger.info(`Produced results to Kafka.`);
-
-						// socket event for UI
-						await this.broker.call("socket.broadcast", {
-							namespace: "/",
-							event: "searchResultsAvailable",
-							args: [
-								{
-									query,
-									finalResult,
-								},
-							],
-						});
-					} catch (error) {
-						this.logger.error("Error producing results to Kafka:", error);
+						this.logger.error("Error processing job:", error?.message);
+						return [];
 					}
 				},
 			},
@@ -231,7 +149,6 @@ export default class ComicProcessorService extends Service {
 					logLevel: logLevel.INFO,
 				});
 				this.kafkaConsumer = kafka.consumer({ groupId: "comic-processor-group" });
-				this.kafkaProducer = kafka.producer();
 
 				this.kafkaConsumer.on("consumer.crash", (event: { payload: Error }) => {
 					this.logger.error("Consumer crash:", event);
@@ -247,7 +164,6 @@ export default class ComicProcessorService extends Service {
 				});
 
 				await this.kafkaConsumer.connect();
-				await this.kafkaProducer.connect();
 
 				await this.kafkaConsumer.subscribe({
 					topic: "comic-search-jobs",
@@ -255,84 +171,45 @@ export default class ComicProcessorService extends Service {
 				});
 
 				await this.kafkaConsumer.run({
-					eachMessage: async ({ message }: EachMessagePayload) => {
-						if (message.value) {
-							const job = JSON.parse(message.value.toString()) as Job;
-							await this.processJob(job);
-						} else {
+					eachMessage: async ({ message, heartbeat }: EachMessagePayload) => {
+						if (!message.value) {
 							this.logger.warn("Received message with null value");
+							return;
+						}
+						// A search can stay open up to SEARCH_MAX_WAIT_MS: keep the consumer's session alive meanwhile.
+						const beat = setInterval(() => heartbeat().catch(() => undefined), 3000);
+						try {
+							await this.processJob(JSON.parse(message.value.toString()) as Job);
+						} finally {
+							clearInterval(beat);
 						}
 					},
 				});
 
-				this.socketIOInstance = io(`${process.env.SOCKET_SERVICE_URI || "ws://localhost:3001"}/automated`, {
-					transports: ["websocket"],
-					withCredentials: true,
-				});
+				this.socketIOInstance = io(
+					`${process.env.SOCKET_SERVICE_URI || "ws://localhost:3001"}/automated`,
+					{
+						transports: ["websocket"],
+						withCredentials: true,
+					},
+				);
 				this.socketIOInstance.on("connect", () => {
 					this.logger.info("Socket.IO connected successfully.");
 				});
-
-				// Handle searchResultAdded event
-				this.socketIOInstance.on("searchResultAdded", (result: SearchResult) => {
-					const {
-						groupedResult: { entityId, payload },
-					} = result;
-
-					this.logger.info(
-						`AirDC++ Search result added for entityId: ${entityId} - ${payload?.name}`,
-					);
-					if (!this.airDCPPSearchResults.has(entityId)) {
-						this.airDCPPSearchResults.set(entityId, []);
-					}
-					if (!isNil(payload)) {
-						const results = this.airDCPPSearchResults.get(entityId);
-						if (results) {
-							results.push(payload);
-						}
-					}
-
-					this.logger.info(
-						"Updated airDCPPSearchResults:",
-						JSON.stringify(Array.from(this.airDCPPSearchResults.entries()), null, 4),
-					);
-					this.logger.info(JSON.stringify(payload, null, 4));
-				});
-
-				// Handle searchResultUpdated event
-				this.socketIOInstance.on("searchResultUpdated", (result: SearchResult) => {
-					const {
-						updatedResult: { entityId, payload },
-					} = result;
-					const resultsForInstance = this.airDCPPSearchResults.get(entityId);
-
-					if (resultsForInstance) {
-						const toReplaceIndex = resultsForInstance.findIndex((element: SearchPayload) => {
-							this.logger.info("search result updated!");
-							this.logger.info(JSON.stringify(element, null, 4));
-							return element.id === payload.id;
-						});
-
-						if (toReplaceIndex !== -1) {
-							// Replace the existing result with the updated result
-							resultsForInstance[toReplaceIndex] = payload;
-							// Optionally, update the map with the modified array
-							this.airDCPPSearchResults.set(entityId, resultsForInstance);
-						}
-					}
-				});
-
-				// Handle searchComplete event
-				this.socketIOInstance.on("searchesSent", async (data: SearchesSentData) => {
-					this.logger.info(
-						`Search complete for query: "${data.searchInfo.query.pattern}"`,
-					);
-					await this.produceResultsToKafka(data.searchInfo.query.pattern);
-				});
+				// Results reach only the context of the search they belong to.
+				this.socketIOInstance.on("searchResultAdded", (e: SearchEvent) =>
+					this.searches.add(e?.searchInstanceId, fromDcpp(e?.result)),
+				);
+				this.socketIOInstance.on("searchResultUpdated", (e: SearchEvent) =>
+					this.searches.add(e?.searchInstanceId, fromDcpp(e?.result)),
+				);
+				this.socketIOInstance.on("searchesSent", (e: SearchEvent) =>
+					this.searches.touch(e?.searchInstanceId),
+				);
 			},
 			async stopped() {
+				this.searches.closeAll();
 				await this.kafkaConsumer.disconnect();
-				await this.kafkaProducer.disconnect();
 
 				if (this.socketIOInstance) {
 					this.socketIOInstance.close();
