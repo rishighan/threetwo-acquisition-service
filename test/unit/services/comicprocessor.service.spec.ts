@@ -3,6 +3,7 @@ import ComicProcessorService from "../../../services/comicprocessor.service";
 import { fromDcpp } from "../../../utils/wanted.search.utils";
 
 const want = {
+	_id: "c1",
 	wanted: {
 		source: "comicvine",
 		volume: { id: 796, name: "Batman" },
@@ -10,14 +11,26 @@ const want = {
 	},
 };
 
+/** What core and settings answer, overridable per test. */
+const SETTINGS = {
+	"acquisition.autodownload.enabled": false,
+	"acquisition.autodownload.minScore": 80,
+	"acquisition.prowlarr.hostname": "prowlarr",
+	"acquisition.prowlarr.apiKey": "SECRET",
+};
+
 /** Broker mock: each socket.search gets the next instance id; prowlarr returns `prowlarr` (or throws it). */
-const setup = (prowlarr: unknown = []) => {
+const setup = (prowlarr: unknown = [], o: { settings?: object; download?: object | null } = {}) => {
 	const broker = new ServiceBroker({ logger: false });
 	const service: any = broker.createService(ComicProcessorService);
 	let nextId = 100;
 	const call = jest.spyOn(broker, "call").mockImplementation((async (name: string) => {
 		if (name === "settings.getSettings") return { client: { hubs: [{ value: "hub1" }] } };
+		if (name === "settings.get") return { ...SETTINGS, ...o.settings };
 		if (name === "socket.search") return { searchInstanceId: (nextId += 1) };
+		if (name === "socket.download") return { bundleId: 777, comic: {} };
+		if (name === "qbittorrent.addTorrent") return { result: "Ok.", infoHash: "c0ffee" };
+		if (name === "library.setWantedSearch") return { ok: true, matched: 1, download: o.download ?? null };
 		if (name === "prowlarr.search") {
 			if (prowlarr instanceof Error) throw prowlarr;
 			return prowlarr;
@@ -80,8 +93,16 @@ describe("comicProcessor searchWant", () => {
 				issue: { id: 1201 },
 				locgId: undefined,
 				outcome: "found",
+				candidates: [
+					expect.objectContaining({ source: "prowlarr", id: "g" }),
+					expect.objectContaining({ source: "dc++", id: "t1", searchInstanceId: "101" }),
+					expect.objectContaining({ source: "dc++", id: "t2", searchInstanceId: "102" }),
+				],
 			},
 		]);
+		// Auto-download is off by default: nothing downloads.
+		expect(calls("socket.download")).toEqual([]);
+		expect(calls("qbittorrent.addTorrent")).toEqual([]);
 		expect(service.searches.size()).toBe(0);
 	});
 
@@ -110,5 +131,98 @@ describe("comicProcessor searchWant", () => {
 		await done;
 		for (const p of calls("socket.search"))
 			expect(Object.keys(p).sort()).toEqual(["namespace", "query"]);
+	});
+});
+
+describe("comicProcessor auto-download", () => {
+	beforeEach(() => jest.useFakeTimers({ now: 0 }));
+	afterEach(() => jest.useRealTimers());
+
+	const KEYED = "http://prowlarr:9696/1/download?apikey=SECRET&link=abc";
+	const torrent = (title: string, infoHash = "h1") => ({ title, size: 4e7, seeders: 3, infoHash, downloadUrl: KEYED });
+	const run = async (s: ReturnType<typeof setup>) => {
+		const done = s.service.searchWant(want);
+		await jest.advanceTimersByTimeAsync(10_000);
+		return done;
+	};
+	const ON = { settings: { "acquisition.autodownload.enabled": true } };
+
+	it("above minScore and enabled: adds the best torrent once, with the full link, and links it to the want", async () => {
+		const s = setup([torrent("Batman 012 (2013).cbz", "h2"), torrent("Batman 012 (2012) (Digital).cbz")], ON);
+		await run(s);
+		expect(s.calls("qbittorrent.addTorrent")).toEqual([{ torrentToDownload: KEYED, comicObjectId: "c1" }]);
+		expect(s.calls("library.setWantedDownload")).toEqual([
+			expect.objectContaining({ source: "comicvine", issue: { id: 1201 }, download: { kind: "torrent", id: "c0ffee" } }),
+		]);
+		// The stored manual-pick list never carries the key.
+		expect(JSON.stringify(s.calls("library.setWantedSearch"))).not.toMatch(/SECRET|apikey/);
+	});
+
+	it("a DC++ winner goes through socket.download with its own search id; the bundle id is recorded", async () => {
+		const s = setup([], ON);
+		const done = s.service.searchWant(want);
+		await jest.advanceTimersByTimeAsync(0);
+		s.result(102, "Batman 012 (2012) (Digital).cbz", "r9");
+		await jest.advanceTimersByTimeAsync(10_000);
+		await done;
+		expect(s.calls("socket.download")).toEqual([
+			{ searchInstanceId: "102", resultId: "r9", comicObjectId: "c1", name: "Batman 012 (2012) (Digital).cbz", size: 4e7 },
+		]);
+		expect(s.calls("library.setWantedDownload")[0].download).toEqual({ kind: "dc++", id: "777" });
+	});
+
+	it.each([
+		["below minScore", [torrent("Batman 012 (2016).cbz")], ON.settings],
+		["no year in the title, even with minScore 50", [torrent("Batman 012 (Digital).cbz")], { ...ON.settings, "acquisition.autodownload.minScore": 50 }],
+		["disabled", [torrent("Batman 012 (2012) (Digital).cbz")], {}],
+	])("%s: downloads nothing, the candidates stay for a manual pick", async (_, results, settings) => {
+		const s = setup(results, { settings });
+		await run(s);
+		expect(s.calls("qbittorrent.addTorrent")).toEqual([]);
+		expect(s.calls("library.setWantedDownload")).toEqual([]);
+		expect(s.calls("library.setWantedSearch")[0].candidates).toHaveLength(1);
+	});
+
+	it("is idempotent: a download already recorded in core is not started again (a replayed job is stale)", async () => {
+		const s = setup([torrent("Batman 012 (2012) (Digital).cbz")], { ...ON, download: { kind: "torrent", id: "c0ffee" } });
+		await run(s);
+		expect(s.calls("qbittorrent.addTorrent")).toEqual([]);
+	});
+
+	it("does nothing more when the want is gone from core", async () => {
+		const s = setup([torrent("Batman 012 (2012) (Digital).cbz")], ON);
+		const base = s.call.getMockImplementation() as any;
+		s.call.mockImplementation((async (name: string, p: any) =>
+			name === "library.setWantedSearch" ? { ok: true, matched: 0, download: null } : base(name, p)) as any);
+		await run(s);
+		expect(s.calls("qbittorrent.addTorrent")).toEqual([]);
+	});
+});
+
+describe("comicProcessor.downloadCandidate (manual pick)", () => {
+	it("puts the stored Prowlarr key back for the stored host and records the download", async () => {
+		const s = setup();
+		const candidate = { source: "prowlarr", title: "Batman 012.cbz", id: "h1", link: "http://prowlarr:9696/1/download?link=abc" };
+		expect(await s.service.actions.downloadCandidate({ want, candidate })).toEqual({ kind: "torrent", id: "c0ffee" });
+		expect(s.calls("qbittorrent.addTorrent")[0].torrentToDownload).toBe(
+			"http://prowlarr:9696/1/download?link=abc&apikey=SECRET",
+		);
+		expect(s.calls("library.setWantedDownload")[0].download).toEqual({ kind: "torrent", id: "c0ffee" });
+	});
+
+	it("starts a stored DC++ candidate by its search and result id", async () => {
+		const s = setup();
+		const candidate = { source: "dc++", title: "Batman 012.cbz", id: "r1", searchInstanceId: "55", size: 9 };
+		expect(await s.service.actions.downloadCandidate({ want, candidate })).toEqual({ kind: "dc++", id: "777" });
+		expect(s.calls("socket.download")[0]).toEqual(expect.objectContaining({ searchInstanceId: "55", resultId: "r1" }));
+	});
+
+	it("rejects a candidate it cannot start, and a want without an id", async () => {
+		const s = setup();
+		await expect(s.service.actions.downloadCandidate({ want, candidate: { source: "prowlarr", title: "x" } })).rejects.toThrow(/cannot be downloaded/);
+		const { _id, ...noId } = want;
+		const c = { source: "dc++", title: "x", id: "r", searchInstanceId: "1" };
+		await expect(s.service.actions.downloadCandidate({ want: noId, candidate: c })).rejects.toThrow(/cannot be downloaded/);
+		expect(s.calls("library.setWantedDownload")).toEqual([]);
 	});
 });

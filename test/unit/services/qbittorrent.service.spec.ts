@@ -156,7 +156,8 @@ describe("qbittorrent.addTorrent", () => {
 
 	it("adds a magnet without fetching, paused when asked", async () => {
 		const magnet = `magnet:?xt=urn:btih:${"a".repeat(40)}&dn=x`;
-		await broker.call("qbittorrent.addTorrent", { torrentToDownload: magnet, comicObjectId: "c", paused: true });
+		const res: any = await broker.call("qbittorrent.addTorrent", { torrentToDownload: magnet, comicObjectId: "c", paused: true });
+		expect(res.infoHash).toBe("a".repeat(40)); // returned so the caller can link it to the want
 		expect(fetchSpy).not.toHaveBeenCalled();
 		expect(torrentsAdd).toHaveBeenCalledWith({ urls: magnet, paused: true });
 		expect(applyMeta.mock.calls[0][0].params.infoHash).toBe("a".repeat(40));

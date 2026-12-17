@@ -1,9 +1,17 @@
 import type { Consumer, EachMessagePayload } from "kafkajs";
 import { Kafka, logLevel } from "kafkajs";
-import type { ServiceBroker, ServiceSchema } from "moleculer";
-import { Service } from "moleculer";
+import type { Context, ServiceBroker, ServiceSchema } from "moleculer";
+import { Errors, Service } from "moleculer";
 import type { Socket } from "socket.io-client";
 import io from "socket.io-client";
+import {
+	AUTO_KEYS,
+	canDownload,
+	pickAutoDownload,
+	readAutoSettings,
+	toStoredCandidates,
+	withProwlarrKey,
+} from "../utils/autodownload.utils";
 import { createSearchStore, MAX_WAIT_MS, SETTLE_MS } from "../utils/search.context";
 import type { Candidate, Scored, WantRecord } from "../utils/wanted.search.utils";
 import {
@@ -30,6 +38,12 @@ interface SearchEvent {
 	result?: unknown;
 }
 
+/** What core's library.setWantedSearch returns: the download already recorded on the want, if any. */
+interface SearchRecord {
+	matched: number;
+	download: { kind: string; id: string } | null;
+}
+
 /** Newznab/Torznab category for comics. */
 const COMICS_CATEGORY = 7030;
 
@@ -52,7 +66,65 @@ export default class ComicProcessorService extends Service {
 		super(broker);
 		this.parseServiceSchema({
 			name: "comicProcessor",
+			actions: {
+				/**
+				 * Manual pick, called by core library.pickWantedCandidate over the broker (not on this
+				 * gateway): start a stored candidate and record the download on the want.
+				 */
+				downloadCandidate: {
+					visibility: "public",
+					handler: async (ctx: Context<{ want: WantRecord; candidate: Candidate }>) => {
+						const { want, candidate } = ctx.params;
+						if (candidate?.source !== "prowlarr" || !candidate.link) {
+							return this.startDownload(want, candidate);
+						}
+						// The stored link has no API key: put the stored one back for the stored host only.
+						const s: Record<string, unknown> = await this.broker.call("settings.get", {
+							keys: ["acquisition.prowlarr.hostname", "acquisition.prowlarr.apiKey"],
+						});
+						return this.startDownload(want, {
+							...candidate,
+							link: withProwlarrKey(candidate.link, {
+								hostname: s["acquisition.prowlarr.hostname"],
+								apiKey: s["acquisition.prowlarr.apiKey"],
+							}),
+						});
+					},
+				},
+			},
 			methods: {
+				/**
+				 * Start one candidate through the existing download actions (DC++: core socket.download;
+				 * torrent: qbittorrent.addTorrent), then link it to the want (core library.setWantedDownload)
+				 * by the DC++ bundle id or the torrent infoHash.
+				 */
+				startDownload: async (want: WantRecord, c: Candidate) => {
+					const comicObjectId = want?._id == null ? "" : String(want._id);
+					const dcpp = c?.source === "dc++";
+					if (!comicObjectId || !c || !canDownload(c)) {
+						throw new Errors.MoleculerClientError("Candidate cannot be downloaded", 422, "NOT_DOWNLOADABLE");
+					}
+					const id = dcpp
+						? (
+								await this.broker.call<{ bundleId: string | number }, object>("socket.download", {
+									searchInstanceId: c.searchInstanceId,
+									resultId: c.id,
+									comicObjectId,
+									name: c.title,
+									size: c.size,
+								})
+							).bundleId
+						: (
+								await this.broker.call<{ infoHash: string }, object>("qbittorrent.addTorrent", {
+									torrentToDownload: c.link,
+									comicObjectId,
+								})
+							).infoHash;
+					const download = { kind: dcpp ? "dc++" : "torrent", id: String(id) };
+					await this.broker.call("library.setWantedDownload", { ...wantIdentity(want), download });
+					this.logger.info(`Download started for ${wantKey(want)}: ${download.kind} ${download.id}`);
+					return download;
+				},
 				/** One DC++ search per query string; each resolves when its own context settles. */
 				searchDcpp: async (want: WantRecord, patterns: string[]): Promise<Candidate[]> => {
 					const settings: DirectConnectSettings = await this.broker.call(
@@ -76,10 +148,12 @@ export default class ComicProcessorService extends Service {
 								},
 								namespace: "/automated",
 							});
-							return this.searches.open(searchInstanceId, wantKey(want), want);
+							const ctx = await this.searches.open(searchInstanceId, wantKey(want), want);
+							// socket.download needs the search a result came from.
+							return ctx.results.map((c) => ({ ...c, searchInstanceId: String(searchInstanceId) }));
 						}),
 					);
-					return contexts.flatMap((ctx) => ctx.results);
+					return contexts.flat();
 				},
 				/** Prowlarr answers synchronously: no context needed. */
 				searchProwlarr: async (queries: string[]): Promise<Candidate[]> => {
@@ -102,8 +176,9 @@ export default class ComicProcessorService extends Service {
 						.filter((c): c is Candidate => c !== null);
 				},
 				/**
-				 * Search every source for one want, record wanted.lastSearch in core, and return the
-				 * candidates scored and sorted best first. Downloads nothing.
+				 * Search every source for one want, record wanted.lastSearch (with the best 10 for a
+				 * manual pick) in core, auto-download at most one candidate, and return the candidates
+				 * scored and sorted best first.
 				 */
 				searchWant: async (want: WantRecord): Promise<Scored[]> => {
 					const query = buildQuery(want);
@@ -124,13 +199,23 @@ export default class ComicProcessorService extends Service {
 						candidates,
 						runs.every((r) => r.status === "rejected"),
 					);
-					await this.broker.call("library.setWantedSearch", {
+					const record = await this.broker.call<SearchRecord, object>("library.setWantedSearch", {
 						...wantIdentity(want),
 						outcome,
+						candidates: toStoredCandidates(ranked),
 					});
 					this.logger.info(
 						`Searched ${wantKey(want)}: ${outcome}, ${ranked.length} candidates`,
 					);
+					// The download state comes from core, not from the job: a replayed job is stale.
+					if (record?.matched) {
+						const settings = readAutoSettings(await this.broker.call("settings.get", { keys: AUTO_KEYS }));
+						const fresh = { ...want, wanted: { ...want.wanted, download: record.download } };
+						const pick = pickAutoDownload(fresh, ranked, settings);
+						if (pick) {
+							await this.startDownload(want, pick);
+						}
+					}
 					return ranked;
 				},
 				processJob: async (job: Job) => {

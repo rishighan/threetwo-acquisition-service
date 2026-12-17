@@ -33,11 +33,18 @@ export interface Candidate {
 	size?: number;
 	seeders?: number;
 	id?: string;
+	/** Prowlarr: downloadUrl (may carry the API key: never store or log it as is) or magnetUrl. */
+	link?: string;
+	/** DC++: the AirDC++ search the result belongs to (socket.download needs it) and the file's TTH. */
+	searchInstanceId?: string;
+	tth?: string;
 }
 
 /** The wanted record from core (comic doc), only the fields used here. */
 export interface WantRecord {
+	_id?: string;
 	wanted: {
+		download?: { kind: string; id: string } | null;
 		source?: string;
 		volume: { id?: number; name: string; start_year?: number | string };
 		issue?: { id?: number; issueNumber?: string; coverDate?: string } | null;
@@ -223,12 +230,21 @@ const idOf = (v: unknown) => (v == null || v === "" ? undefined : String(v));
 
 /** An AirDC++ grouped search result (searchResultAdded/Updated `result`) as a Candidate; null if it has no name. */
 export const fromDcpp = (r: any): Candidate | null =>
-	typeof r?.name === "string" ? { source: "dc++", title: r.name, size: num(r.size), id: idOf(r.id) } : null;
+	typeof r?.name === "string"
+		? { source: "dc++", title: r.name, size: num(r.size), id: idOf(r.id), tth: idOf(r.tth) }
+		: null;
 
 /** A Prowlarr /api/v1/search item as a Candidate; null if it has no title. */
 export const fromProwlarr = (r: any): Candidate | null =>
 	typeof r?.title === "string"
-		? { source: "prowlarr", title: r.title, size: num(r.size), seeders: num(r.seeders), id: idOf(r.infoHash ?? r.guid) }
+		? {
+				source: "prowlarr",
+				title: r.title,
+				size: num(r.size),
+				seeders: num(r.seeders),
+				id: idOf(r.infoHash ?? r.guid),
+				link: idOf(r.downloadUrl ?? r.magnetUrl),
+			}
 		: null;
 
 export interface Scored extends Candidate {

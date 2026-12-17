@@ -213,9 +213,8 @@ export default class QBittorrentService extends Service {
 								announce,
 								infoHash,
 							});
-							return {
-								result,
-							};
+							// infoHash links the torrent to its want (library.setWantedDownload).
+							return { result, infoHash };
 						} catch (err) {
 							// Never return or log the raw error: it can carry the URL and its API key.
 							const e = err as { code?: unknown; name?: unknown };
