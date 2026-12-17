@@ -81,13 +81,16 @@ export default class ComicProcessorService extends Service {
 							return this.startDownload(want, candidate);
 						}
 						// The stored link has no API key: put the stored one back for the stored host only.
+						const keys = ["protocol", "hostname", "port", "apiKey"];
 						const s: Record<string, unknown> = await this.broker.call("settings.get", {
-							keys: ["acquisition.prowlarr.hostname", "acquisition.prowlarr.apiKey"],
+							keys: keys.map((k) => `acquisition.prowlarr.${k}`),
 						});
 						return this.startDownload(want, {
 							...candidate,
 							link: withProwlarrKey(candidate.link, {
+								protocol: s["acquisition.prowlarr.protocol"],
 								hostname: s["acquisition.prowlarr.hostname"],
+								port: s["acquisition.prowlarr.port"],
 								apiKey: s["acquisition.prowlarr.apiKey"],
 							}),
 						});

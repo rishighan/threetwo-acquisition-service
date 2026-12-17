@@ -81,16 +81,29 @@ export const toStoredCandidates = (ranked: Scored[]) =>
 		tth: c.tth,
 	}));
 
-/** At pick time: put the stored Prowlarr API key back, but only on a link to the stored Prowlarr host. */
-export const withProwlarrKey = (link: string, prowlarr: { hostname?: unknown; apiKey?: unknown }) => {
+/**
+ * At pick time: put the stored Prowlarr API key back, but only on a link to the stored Prowlarr
+ * protocol, host and port (the same rule as prowlarr.service: the key goes nowhere else).
+ */
+export const withProwlarrKey = (
+	link: string,
+	prowlarr: { protocol?: unknown; hostname?: unknown; port?: unknown; apiKey?: unknown },
+) => {
 	let url: URL;
 	try {
 		url = new URL(link);
 	} catch {
 		return link;
 	}
+	const protocol = `${String(prowlarr.protocol || "http").toLowerCase()}:`;
 	const host = String(prowlarr.hostname ?? "").trim().toLowerCase();
-	const ours = /^https?:$/.test(url.protocol) && host !== "" && url.hostname.toLowerCase() === host;
+	const port = url.port || (url.protocol === "https:" ? "443" : "80");
+	const ours =
+		/^https?:$/.test(url.protocol) &&
+		url.protocol === protocol &&
+		host !== "" &&
+		url.hostname.toLowerCase() === host &&
+		port === String(prowlarr.port ?? "").trim();
 	if (!ours || !prowlarr.apiKey) {
 		return link;
 	}

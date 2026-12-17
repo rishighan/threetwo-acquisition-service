@@ -15,7 +15,9 @@ const want = {
 const SETTINGS = {
 	"acquisition.autodownload.enabled": false,
 	"acquisition.autodownload.minScore": 80,
+	"acquisition.prowlarr.protocol": "http",
 	"acquisition.prowlarr.hostname": "prowlarr",
+	"acquisition.prowlarr.port": 9696,
 	"acquisition.prowlarr.apiKey": "SECRET",
 };
 

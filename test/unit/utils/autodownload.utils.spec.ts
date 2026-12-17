@@ -120,14 +120,18 @@ describe("storableLink and toStoredCandidates", () => {
 });
 
 describe("withProwlarrKey", () => {
-	const p = { hostname: "Prowlarr", apiKey: "K" };
-	it("adds the stored key on a link to the stored host only", () => {
+	const p = { protocol: "http", hostname: "Prowlarr", port: 9696, apiKey: "K" };
+	it("adds the stored key on a link to the stored protocol, host and port only", () => {
+		const other = "http://prowlarr:8080/1/download?link=abc";
+		expect(withProwlarrKey(other, p)).toBe(other); // another service on the same host
+		expect(withProwlarrKey("http://prowlarr:9696/x", { ...p, protocol: "https" })).toBe("http://prowlarr:9696/x"); // never over plain http
+		expect(withProwlarrKey("https://prowlarr/x", { ...p, protocol: "https", port: "443" })).toBe("https://prowlarr/x?apikey=K");
 		expect(withProwlarrKey("http://prowlarr:9696/1/download?link=abc", p)).toBe(
 			"http://prowlarr:9696/1/download?link=abc&apikey=K",
 		);
 		expect(withProwlarrKey("http://evil:9696/1/download?link=abc", p)).toBe("http://evil:9696/1/download?link=abc");
 		expect(withProwlarrKey("magnet:?xt=urn:btih:abc", p)).toBe("magnet:?xt=urn:btih:abc");
-		expect(withProwlarrKey("http://prowlarr/x", { hostname: "", apiKey: "K" })).toBe("http://prowlarr/x");
-		expect(withProwlarrKey("http://prowlarr/x", { hostname: "prowlarr" })).toBe("http://prowlarr/x");
+		expect(withProwlarrKey("http://prowlarr:9696/x", { ...p, hostname: "" })).toBe("http://prowlarr:9696/x");
+		expect(withProwlarrKey("http://prowlarr:9696/x", { ...p, apiKey: undefined })).toBe("http://prowlarr:9696/x");
 	});
 });
