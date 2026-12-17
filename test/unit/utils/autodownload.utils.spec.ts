@@ -1,6 +1,8 @@
 import {
 	pickAutoDownload,
 	readAutoSettings,
+	findFresh,
+	storableId,
 	storableLink,
 	toStoredCandidates,
 	withProwlarrKey,
@@ -133,6 +135,26 @@ describe("storableLink and toStoredCandidates", () => {
 			link: "http://prowlarr:9696/1/download",
 		});
 		expect(JSON.stringify(stored)).not.toMatch(/SECRET|apikey|dropped/);
+	});
+});
+
+describe("storableId and findFresh", () => {
+	it("reduces an id that is a URL by storableLink and keeps any other id", () => {
+		expect(storableId("https://idx.example/details.php?id=1&torrent_pass=X")).toBe("https://idx.example/details.php");
+		expect(storableId("https://idx.example/dl/123/key/abc")).toBeUndefined();
+		expect(storableId("c12fe1c06bba254a9dc9f519b335aa7c1367a88a")).toBe("c12fe1c06bba254a9dc9f519b335aa7c1367a88a");
+		expect(storableId("42")).toBe("42");
+		expect(storableId(undefined)).toBeUndefined();
+		const guid = "https://idx.example/details.php?id=1&passkey=X";
+		expect(toStoredCandidates([{ source: "prowlarr", title: "t", id: guid, score: 1 }])[0].id).toBe("https://idx.example/details.php");
+	});
+
+	it("finds the fresh result with the same stored id and title; none without a stored id", () => {
+		const r = (title: string, id?: string) => ({ source: "prowlarr" as const, title, id, link: "l" });
+		const results = [r("A", "https://idx/d.php?id=1"), r("B", "https://idx/d.php?id=2"), r("C")];
+		expect(findFresh(r("B", "https://idx/d.php"), results)).toBe(results[1]);
+		expect(findFresh(r("D", "https://idx/d.php"), results)).toBeUndefined();
+		expect(findFresh(r("C"), results)).toBeUndefined();
 	});
 });
 

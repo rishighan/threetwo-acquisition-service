@@ -7,6 +7,7 @@ import io from "socket.io-client";
 import {
 	AUTO_KEYS,
 	canDownload,
+	findFresh,
 	pickAutoDownload,
 	readAutoSettings,
 	toStoredCandidates,
@@ -80,17 +81,23 @@ export default class ComicProcessorService extends Service {
 					visibility: "public",
 					handler: async (ctx: Context<{ want: WantRecord; candidate: Candidate }>) => {
 						const { want, candidate } = ctx.params;
-						if (candidate?.source !== "prowlarr" || !candidate.link) {
+						if (candidate?.source !== "prowlarr" || !want?._id) {
 							return this.startDownload(want, candidate);
 						}
-						// The stored link has no API key: put the stored one back for the stored host only.
+						// A stored link is stripped (no key, query or trackers): search again and use the
+						// fresh link of the same result. The link is never logged or returned.
+						const fresh = findFresh(candidate, await this.searchProwlarr(buildQuery(want).prowlarr));
+						if (!fresh?.link) {
+							throw new Errors.MoleculerClientError("Candidate no longer available", 404, "CANDIDATE_GONE");
+						}
+						// Put the stored API key on it for the stored host only.
 						const keys = ["protocol", "hostname", "port", "apiKey"];
 						const s: Record<string, unknown> = await this.broker.call("settings.get", {
 							keys: keys.map((k) => `acquisition.prowlarr.${k}`),
 						});
 						return this.startDownload(want, {
 							...candidate,
-							link: withProwlarrKey(candidate.link, {
+							link: withProwlarrKey(fresh.link, {
 								protocol: s["acquisition.prowlarr.protocol"],
 								hostname: s["acquisition.prowlarr.hostname"],
 								port: s["acquisition.prowlarr.port"],

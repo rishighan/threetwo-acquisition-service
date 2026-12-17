@@ -68,6 +68,17 @@ export const storableLink = (link = "") => {
 	return `${url.protocol}//${url.host}${url.pathname}`;
 };
 
+/** A candidate id safe to store: an id that is a URL (Prowlarr guids often are) goes through storableLink. */
+export const storableId = (id?: string) => (id && /^[a-z][\w+.-]*:/i.test(id) ? storableLink(id) : id);
+
+/**
+ * At pick time: the fresh Prowlarr result that is the stored candidate, by the same stored id and
+ * title (a URL id reduced by storableLink can be shared by several results). A stored candidate
+ * without an id matches nothing.
+ */
+export const findFresh = (stored: Candidate, fresh: Candidate[]) =>
+	stored.id ? fresh.find((c) => storableId(c.id) === stored.id && c.title === stored.title) : undefined;
+
 export const MAX_STORED = 10;
 
 /** The manual-pick list stored on the want: the best 10, only the fields needed to show and start them. */
@@ -78,7 +89,7 @@ export const toStoredCandidates = (ranked: Scored[]) =>
 		size: c.size,
 		seeders: c.seeders,
 		score: c.score,
-		id: c.id,
+		id: storableId(c.id),
 		link: storableLink(c.link),
 		searchInstanceId: c.searchInstanceId,
 		tth: c.tth,

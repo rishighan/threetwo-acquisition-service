@@ -255,29 +255,64 @@ describe("comicProcessor auto-download", () => {
 });
 
 describe("comicProcessor.downloadCandidate (manual pick)", () => {
-	it("puts the stored Prowlarr key back for the stored host and records the download", async () => {
-		const s = setup();
-		const candidate = { source: "prowlarr", title: "Batman 012.cbz", id: "h1", link: "http://prowlarr:9696/1/download?link=abc" };
-		expect(await s.service.actions.downloadCandidate({ want, candidate })).toEqual({ kind: "torrent", id: "c0ffee" });
-		expect(s.calls("qbittorrent.addTorrent")[0].torrentToDownload).toBe(
-			"http://prowlarr:9696/1/download?link=abc&apikey=SECRET",
-		);
+	const hash = "c12fe1c06bba254a9dc9f519b335aa7c1367a88a";
+	// What Prowlarr answers at pick time: two results whose URL guids reduce to the same stored id.
+	const fresh = [
+		{ title: "Batman 012 (2012) other.cbz", guid: "https://idx.example/details.php?id=2", downloadUrl: "http://prowlarr:9696/1/download?apikey=SECRET&link=other" },
+		{ title: "Batman 012 (2012).cbz", guid: "https://idx.example/details.php?id=1", downloadUrl: "http://prowlarr:9696/1/download?apikey=SECRET&link=fresh" },
+		{ title: "Batman 012 (2012) magnet.cbz", infoHash: hash, magnetUrl: `magnet:?xt=urn:btih:${hash}&tr=https%3A%2F%2Ft%2Fa%3Fpasskey%3DP` },
+	];
+	// As core stores them: links stripped or dropped, a URL id reduced.
+	const stored = { source: "prowlarr", title: "Batman 012 (2012).cbz", id: "https://idx.example/details.php", link: null as null };
+	const logged = (service: any) =>
+		["info", "warn", "error", "debug"].map((level) => jest.spyOn(service.logger, level));
+
+	it("re-resolves a stored Prowlarr candidate by id and title and starts the fresh link", async () => {
+		const s = setup(fresh);
+		const logs = logged(s.service);
+		const result = await s.service.actions.downloadCandidate({ want, candidate: stored });
+		expect(result).toEqual({ kind: "torrent", id: "c0ffee" });
+		expect(s.calls("prowlarr.search").map((p) => p.prowlarrQuery.query)).toEqual(["batman 012 2012", "batman 12 2012"]);
+		expect(s.calls("qbittorrent.addTorrent")).toEqual([
+			{ torrentToDownload: "http://prowlarr:9696/1/download?apikey=SECRET&link=fresh", comicObjectId: "c1" },
+		]);
 		expect(s.calls("library.setWantedDownload")[0].download).toEqual({ kind: "torrent", id: "c0ffee" });
+		expect(JSON.stringify([result, logs.map((l) => l.mock.calls)])).not.toMatch(/SECRET|link=/);
 	});
 
-	it("starts a stored DC++ candidate by its search and result id", async () => {
-		const s = setup();
+	it("re-resolves a trackerless magnet by its infoHash and starts the fresh magnet", async () => {
+		const s = setup(fresh);
+		const candidate = { source: "prowlarr", title: "Batman 012 (2012) magnet.cbz", id: hash, link: `magnet:?xt=urn%3Abtih%3A${hash}` };
+		await s.service.actions.downloadCandidate({ want, candidate });
+		expect(s.calls("qbittorrent.addTorrent")[0].torrentToDownload).toBe(fresh[2].magnetUrl);
+	});
+
+	it("answers 'Candidate no longer available' when the search no longer finds it, and starts nothing", async () => {
+		const s = setup(fresh.slice(0, 1));
+		const logs = logged(s.service);
+		const err = await s.service.actions.downloadCandidate({ want, candidate: stored }).catch((e: any) => e);
+		expect(err).toMatchObject({ message: "Candidate no longer available", code: 404, type: "CANDIDATE_GONE" });
+		await expect(s.service.actions.downloadCandidate({ want, candidate: { ...stored, id: undefined } })).rejects.toThrow(/no longer available/);
+		expect(s.calls("qbittorrent.addTorrent")).toEqual([]);
+		expect(s.calls("library.setWantedDownload")).toEqual([]);
+		expect(JSON.stringify(logs.map((l) => l.mock.calls))).not.toMatch(/SECRET/);
+	});
+
+	it("starts a stored DC++ candidate by its search and result id, without a search", async () => {
+		const s = setup(fresh);
 		const candidate = { source: "dc++", title: "Batman 012.cbz", id: "r1", searchInstanceId: "55", size: 9 };
 		expect(await s.service.actions.downloadCandidate({ want, candidate })).toEqual({ kind: "dc++", id: "777" });
 		expect(s.calls("socket.download")[0]).toEqual(expect.objectContaining({ searchInstanceId: "55", resultId: "r1" }));
+		expect(s.calls("prowlarr.search")).toEqual([]);
 	});
 
-	it("rejects a candidate it cannot start, and a want without an id", async () => {
-		const s = setup();
-		await expect(s.service.actions.downloadCandidate({ want, candidate: { source: "prowlarr", title: "x" } })).rejects.toThrow(/cannot be downloaded/);
+	it("rejects a want without an id", async () => {
+		const s = setup(fresh);
 		const { _id, ...noId } = want;
+		await expect(s.service.actions.downloadCandidate({ want: noId, candidate: stored })).rejects.toThrow(/cannot be downloaded/);
 		const c = { source: "dc++", title: "x", id: "r", searchInstanceId: "1" };
 		await expect(s.service.actions.downloadCandidate({ want: noId, candidate: c })).rejects.toThrow(/cannot be downloaded/);
+		expect(s.calls("prowlarr.search")).toEqual([]);
 		expect(s.calls("library.setWantedDownload")).toEqual([]);
 	});
 });
