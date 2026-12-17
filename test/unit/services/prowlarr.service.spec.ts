@@ -58,7 +58,7 @@ describe("prowlarr service", () => {
 		const arg = mockedAxios.mock.calls[0][0];
 		expect(arg.url).toBe("https://prowl.local:9697/api/v1/search");
 		expect(arg.headers["X-Api-Key"]).toBe("SETTINGS_KEY");
-		expect(arg.params.indexer).toBe(true);
+		expect(realAxios.getUri(arg)).toContain("indexerIds=5&");
 	});
 
 	it("search with none uses settings for url, key and indexerIds", async () => {
@@ -81,7 +81,7 @@ describe("prowlarr service", () => {
 
 	it("query indexerIds [] omits the filter", async () => {
 		await broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, indexerIds: [] } });
-		expect(mockedAxios.mock.calls[0][0].params.indexer).toBeUndefined();
+		expect(realAxios.getUri(mockedAxios.mock.calls[0][0])).not.toMatch(/indexer/);
 	});
 
 	const uri = () => realAxios.getUri(mockedAxios.mock.calls[0][0]);
@@ -93,7 +93,7 @@ describe("prowlarr service", () => {
 
 	it("serializes settings ids [2] and [3,4] as repeated indexerIds", async () => {
 		expect(await withIds([2])).toBe(
-			"https://prowl.local:9697/api/v1/search?query=x&type=search&indexerIds=2&category=true&limit=10&offset=0"
+			"https://prowl.local:9697/api/v1/search?query=x&type=search&indexerIds=2&categories=7000&limit=10&offset=0"
 		);
 		mockedAxios.mockClear();
 		expect(await withIds([3, 4])).toContain("&indexerIds=3&indexerIds=4&");
@@ -105,13 +105,15 @@ describe("prowlarr service", () => {
 		expect(await withIds("abc")).not.toMatch(/indexer/);
 	});
 
-	it("keeps the legacy `indexer` encoding for caller-supplied ids", async () => {
+	it("sends caller ids and categories as repeated keys, never a boolean", async () => {
 		await broker.call("prowlarr.search", {
-			prowlarrQuery: { ...baseQuery, host: "h", port: "1", apiKey: "K", indexerIds: [3, 4] },
+			prowlarrQuery: { ...baseQuery, indexerIds: [3, 4], categories: [7030, 7020] },
 		});
-		const arg = mockedAxios.mock.calls[0][0];
-		expect(arg.params).toEqual(expect.objectContaining({ indexer: false }));
-		expect(arg.paramsSerializer).toBeUndefined();
+		expect(uri()).toContain("indexerIds=3&indexerIds=4&categories=7030&categories=7020&");
+		mockedAxios.mockClear();
+		await broker.call("prowlarr.search", { prowlarrQuery: { ...baseQuery, indexerIds: [3], categories: [7030] } });
+		expect(uri()).toContain("indexerIds=3&categories=7030&");
+		expect(uri()).not.toMatch(/true|false/);
 	});
 
 	it("coerces a numeric port from settings", async () => {

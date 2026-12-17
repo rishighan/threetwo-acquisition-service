@@ -36,7 +36,6 @@ interface Resolved {
 	baseUrl: string;
 	apiKey: string;
 	indexerIds?: number[];
-	fromQuery: boolean;
 }
 
 /**
@@ -81,11 +80,9 @@ async function resolveConnection(
 			"NOT_CONFIGURED"
 		);
 	}
-	const fromQuery = p.indexerIds !== undefined;
-	const indexerIds = fromQuery
-		? p.indexerIds
-		: normalizeIds(s["acquisition.prowlarr.indexerIds"]);
-	return { baseUrl: `${protocol}://${host}:${String(port)}`, apiKey, indexerIds, fromQuery };
+	const indexerIds =
+		p.indexerIds !== undefined ? p.indexerIds : normalizeIds(s["acquisition.prowlarr.indexerIds"]);
+	return { baseUrl: `${protocol}://${host}:${String(port)}`, apiKey, indexerIds };
 }
 
 /** Normalise a settings-sourced indexer list: scalar -> [n], invalid -> undefined. */
@@ -170,17 +167,13 @@ export default class ProwlarrService extends Service {
 							},
 						} = ctx.params;
 						// Public action: never a caller-chosen host, port or key (request forgery).
-						const conn = await resolveConnection(this.broker, { indexerIds }, true);
-						const { baseUrl, apiKey } = conn;
-						const ids = conn.indexerIds;
-						const category = categories[0] ? categories.length === 1 : categories;
-						const hasIds = !!ids && ids.length > 0;
-						// Caller-supplied ids keep the legacy `indexer` encoding byte-identical.
-						// Settings ids use Prowlarr's `indexerIds`, sent as repeated keys.
+						const { baseUrl, apiKey, indexerIds: ids } = await resolveConnection(
+							this.broker,
+							{ indexerIds },
+							true
+						);
+						// Prowlarr takes indexerIds and categories as repeated keys.
 						// An empty list means "no filter": omit the param entirely.
-						const legacyIndexer =
-							hasIds && conn.fromQuery ? (ids![0] ? ids!.length === 1 : ids) : undefined;
-						const fromSettings = hasIds && !conn.fromQuery;
 						const result = await safeRequest(() =>
 							axios({
 								url: `${baseUrl}/api/v1/search`,
@@ -188,13 +181,12 @@ export default class ProwlarrService extends Service {
 								params: {
 									query,
 									type,
-									indexer: legacyIndexer,
-									indexerIds: fromSettings ? ids : undefined,
-									category,
+									indexerIds: ids?.length ? ids : undefined,
+									categories: categories?.length ? categories : undefined,
 									limit,
 									offset,
 								},
-								...(fromSettings ? { paramsSerializer: { indexes: null } } : {}),
+								paramsSerializer: { indexes: null },
 								headers: {
 									Accept: "application/json",
 									"X-Api-Key": `${apiKey}`,
