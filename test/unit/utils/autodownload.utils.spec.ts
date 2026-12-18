@@ -1,5 +1,8 @@
 import {
+	nonOverlapping,
 	pickAutoDownload,
+	readIntervalMinutes,
+	searchDue,
 	readAutoSettings,
 	findFresh,
 	storableId,
@@ -185,5 +188,57 @@ describe("withProwlarrKey", () => {
 		expect(withProwlarrKey("magnet:?xt=urn:btih:abc", p)).toBe("magnet:?xt=urn:btih:abc");
 		expect(withProwlarrKey("http://prowlarr:9696/x", { ...p, hostname: "" })).toBe("http://prowlarr:9696/x");
 		expect(withProwlarrKey("http://prowlarr:9696/x", { ...p, apiKey: undefined })).toBe("http://prowlarr:9696/x");
+	});
+});
+
+describe("scheduled search", () => {
+	it.each([
+		[undefined, 60],
+		[null, 60],
+		["", 60],
+		["abc", 60],
+		[-5, 60],
+		[NaN, 60],
+		[0, 0],
+		[15, 15],
+		["30", 30],
+	])("interval setting %p -> %p minutes", (v, expected) => {
+		expect(readIntervalMinutes(v)).toBe(expected);
+	});
+
+	it("is due on the first check, then once the interval has passed; never when 0 (off)", () => {
+		expect(searchDue(60, undefined, 1000)).toBe(true);
+		expect(searchDue(60, 0, 60 * 60_000 - 1)).toBe(false);
+		expect(searchDue(60, 0, 60 * 60_000)).toBe(true);
+		expect(searchDue(0, undefined, 1000)).toBe(false);
+	});
+
+	it("skips a run while the previous one is still running, and runs again once it is done", async () => {
+		let release!: () => void;
+		const run = jest.fn(() => new Promise<string>((r) => (release = () => r("done"))));
+		const guarded = nonOverlapping(run);
+		const first = guarded();
+		expect(await guarded()).toBeUndefined(); // overlapping: skipped
+		release();
+		expect(await first).toBe("done");
+		const third = guarded();
+		release();
+		expect(await third).toBe("done");
+		expect(run).toHaveBeenCalledTimes(2);
+	});
+
+	it("frees the guard when a run throws", async () => {
+		const guarded = nonOverlapping(jest.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValue(1));
+		await expect(guarded()).rejects.toThrow("x");
+		expect(await guarded()).toBe(1);
+	});
+});
+
+describe("pickAutoDownload when auto-download is off", () => {
+	it("never picks, even the best eligible candidate (the search itself still runs)", () => {
+		const c = { source: "dc++" as const, title: "Batman 012 (2012) (Digital).cbz", id: "1", searchInstanceId: "101", size: 4e7 };
+		const best = { ...c, score: scoreCandidate(want, c) };
+		expect(pickAutoDownload(want, [best], { enabled: true, minScore: 0 })).toBe(best);
+		expect(pickAutoDownload(want, [best], { enabled: false, minScore: 0 })).toBeNull();
 	});
 });

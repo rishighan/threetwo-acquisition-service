@@ -18,7 +18,6 @@ describe("autodownload.searchWantedComics", () => {
 		const produce = jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
 		await service.actions.searchWantedComics({});
 		expect(call.mock.calls.map(([n, p]) => [n, p])).toEqual([
-			["settings.get", { keys: ["acquisition.autodownload.enabled", "acquisition.autodownload.minScore"] }],
 			["library.getComicsMarkedAsWanted", { page: 1, limit: 100 }],
 			["library.getComicsMarkedAsWanted", { page: 2, limit: 100 }],
 			["library.getComicsMarkedAsWanted", { page: 3, limit: 100 }],
@@ -28,15 +27,24 @@ describe("autodownload.searchWantedComics", () => {
 		expect(new Set(ids).size).toBe(total); // each wanted record once
 	});
 
-	it("does nothing when auto-download is off: no wants read, no series expanded, nothing searched", async () => {
+	it("searches every want even when auto-download is off: the setting is not read here", async () => {
 		const broker = new ServiceBroker({ logger: false });
 		const service: any = broker.createService(AutoDownloadService);
 		const call = jest.spyOn(broker, "call").mockImplementation((async (n: string) =>
 			n === "settings.get" ? { "acquisition.autodownload.enabled": false } : [{ _id: "x" }]) as any);
 		const produce = jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
-		expect(await service.actions.searchWantedComics({})).toMatchObject({ success: true });
-		expect(call.mock.calls.map(([n]) => n)).toEqual(["settings.get"]);
-		expect(produce).not.toHaveBeenCalled();
+		expect(await service.actions.searchWantedComics({})).toMatchObject({ success: true, queued: 1 });
+		expect(call.mock.calls.map(([n]) => n)).toEqual(["library.getComicsMarkedAsWanted"]);
+		expect(produce).toHaveBeenCalledTimes(1);
+	});
+
+	it("with ids, searches only those wants", async () => {
+		const broker = new ServiceBroker({ logger: false });
+		const service: any = broker.createService(AutoDownloadService);
+		jest.spyOn(broker, "call").mockImplementation((async () => [{ _id: "a" }, { _id: "b" }, { _id: "c" }]) as any);
+		const produce = jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
+		await service.actions.searchWantedComics({ ids: ["b"] });
+		expect(produce.mock.calls.map(([c]: any) => c._id)).toEqual(["b"]);
 	});
 });
 
@@ -94,7 +102,6 @@ describe("autodownload: series wants", () => {
 		jest.spyOn(service, "produceJobToKafka").mockResolvedValue(undefined);
 		await service.actions.searchWantedComics({});
 		expect(call.mock.calls.map(([n]) => n)).toEqual([
-			"settings.get",
 			"library.getComicsMarkedAsWanted",
 			"library.getComicsMarkedAsWanted",
 			"comicvine.getIssuesForVolume",

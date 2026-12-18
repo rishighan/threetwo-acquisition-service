@@ -1,6 +1,7 @@
 /**
  * Pure helpers for the download decision after a want's search. No I/O.
- * Whether a candidate may auto-download is decided by isAutoEligible only.
+ * Whether a candidate may auto-download is decided by isAutoEligible only. The wanted search itself
+ * always runs; acquisition.autodownload.enabled gates only the automatic pick and download.
  */
 import type { Candidate, Scored, WantRecord } from "./wanted.search.utils";
 import { DEFAULT_MIN_SCORE, isAutoEligible } from "./wanted.search.utils";
@@ -13,6 +14,33 @@ export const readAutoSettings = (s: Record<string, unknown> = {}) => {
 	return {
 		enabled: s["acquisition.autodownload.enabled"] === true,
 		minScore: typeof min === "number" && Number.isFinite(min) ? min : DEFAULT_MIN_SCORE,
+	};
+};
+
+export const SEARCH_INTERVAL_KEY = "acquisition.search.intervalMinutes";
+export const DEFAULT_SEARCH_INTERVAL = 60;
+
+/** Minutes between scheduled wanted searches: a number >= 0 (0 = off); anything else is the default 60. */
+export const readIntervalMinutes = (v: unknown) => {
+	const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+	return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : DEFAULT_SEARCH_INTERVAL;
+};
+
+/** A scheduled search is due when the interval is on and none started in the last `minutes`. */
+export const searchDue = (minutes: number, lastStart: number | undefined, now: number) =>
+	minutes > 0 && (lastStart === undefined || now - lastStart >= minutes * 60_000);
+
+/** Wraps `run` so that a call while a previous one is still running is skipped (resolves undefined). */
+export const nonOverlapping = <T>(run: () => Promise<T>) => {
+	let busy = false;
+	return async (): Promise<T | undefined> => {
+		if (busy) return undefined;
+		busy = true;
+		try {
+			return await run();
+		} finally {
+			busy = false;
+		}
 	};
 };
 
