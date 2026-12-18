@@ -4,11 +4,14 @@ const clientCtor = jest.fn();
 const torrentsAdd = jest.fn();
 const torrentsInfo = jest.fn();
 const torrentsFiles = jest.fn();
+const torrentsPause = jest.fn();
+const torrentsResume = jest.fn();
+const torrentsDelete = jest.fn();
 jest.mock("@robertklep/qbittorrent", () => ({
 	qBittorrentClient: function QB(this: any, url: string, user: string, pass: string) {
 		clientCtor(url, user, pass);
 		this.password = pass;
-		this.torrents = { add: torrentsAdd, info: torrentsInfo, files: torrentsFiles };
+		this.torrents = { add: torrentsAdd, info: torrentsInfo, files: torrentsFiles, pause: torrentsPause, resume: torrentsResume, delete: torrentsDelete };
 	},
 }));
 
@@ -232,5 +235,66 @@ describe("qbittorrent completion poll", () => {
 		} finally {
 			delete process.env.TORRENT_POLL_MS;
 		}
+	});
+});
+
+describe("qbittorrent.listDownloads / control", () => {
+	const HASH = "a".repeat(40);
+	let broker: ServiceBroker;
+
+	beforeEach(async () => {
+		[torrentsInfo, torrentsPause, torrentsResume, torrentsDelete].forEach((m) => m.mockReset().mockResolvedValue(undefined));
+		broker = new ServiceBroker({ logger: false });
+		broker.createService({ name: "settings", actions: { getSettings: async () => legacy } });
+		broker.createService(QBittorrentService);
+		await broker.start();
+	});
+	afterEach(() => broker.stop());
+
+	it("lists one mapped row per torrent from a single info call, without leaking fields", async () => {
+		torrentsInfo.mockResolvedValue([
+			{ hash: HASH, name: "a.cbz", state: "downloading", progress: 0.5, size: 10, downloaded: 5, dlspeed: 3, eta: 60, save_path: "/dl", tracker: "http://t/?passkey=SECRET" },
+		]);
+		const rows: any = await broker.call("qbittorrent.listDownloads");
+		expect(torrentsInfo).toHaveBeenCalledTimes(1);
+		expect(rows).toEqual([
+			{ hash: HASH, name: "a.cbz", state: "downloading", progress: 0.5, size: 10, downloaded: 5, speed: 3, eta: 60, savePath: "/dl" },
+		]);
+	});
+
+	it("is not exposed over rest", () => {
+		expect((broker.getLocalService("qbittorrent") as any).schema.actions.listDownloads.rest).toBeUndefined();
+		expect((broker.getLocalService("qbittorrent") as any).schema.actions.control.rest).toBeUndefined();
+	});
+
+	it("controls a torrent by op", async () => {
+		expect(await broker.call("qbittorrent.control", { hash: HASH, op: "pause" })).toEqual({ ok: true });
+		await broker.call("qbittorrent.control", { hash: HASH, op: "resume" });
+		await broker.call("qbittorrent.control", { hash: HASH, op: "delete", deleteFiles: true });
+		expect(torrentsPause).toHaveBeenCalledWith(HASH);
+		expect(torrentsResume).toHaveBeenCalledWith(HASH);
+		expect(torrentsDelete).toHaveBeenCalledWith(HASH, true);
+	});
+
+	it.each([
+		["a short hash", { hash: "abc", op: "pause" }, "INVALID_HASH"],
+		["a non-hex hash", { hash: "z".repeat(40), op: "pause" }, "INVALID_HASH"],
+		["an unknown op", { hash: HASH, op: "recheck" }, "INVALID_OP"],
+	])("rejects %s before calling qBittorrent", async (_, params, type) => {
+		const e: any = await broker.call("qbittorrent.control", params).catch((x) => x);
+		expect(e.type).toBe(type);
+		expect([torrentsPause, torrentsResume, torrentsDelete].some((m) => m.mock.calls.length)).toBe(false);
+	});
+
+	it.each([
+		["listDownloads", {}, "LIST_DOWNLOADS_FAILED"],
+		["control", { hash: HASH, op: "pause" }, "CONTROL_DOWNLOAD_FAILED"],
+	])("%s fails with a sanitized error", async (action, params, type) => {
+		const boom = Object.assign(new Error(`failed http://u:${PW}@qb.local`), { code: "ECONNREFUSED" });
+		torrentsInfo.mockRejectedValue(boom);
+		torrentsPause.mockRejectedValue(boom);
+		const e: any = await broker.call(`qbittorrent.${action}`, params).catch((x) => x);
+		expect(e.type).toBe(type);
+		expect(JSON.stringify(e)).not.toContain(PW);
 	});
 });

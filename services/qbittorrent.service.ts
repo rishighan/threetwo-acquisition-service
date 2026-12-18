@@ -2,6 +2,7 @@ import { qBittorrentClient } from "@robertklep/qbittorrent";
 import type { Context, ServiceBroker } from "moleculer";
 import { Errors, Service } from "moleculer";
 import parseTorrent from "parse-torrent";
+import { DownloadOp, isDownloadOp, isInfoHash, toDownload } from "../utils/qbittorrent.downloads.utils";
 import { envMs, parsePathMap, pollTorrents, withTimeout } from "../utils/torrent.import.utils";
 
 /**
@@ -21,6 +22,13 @@ export function assertAllowedUrl(raw: string, allowedHosts: string[]): boolean {
 		throw new Errors.MoleculerClientError("Torrent URL is not allowed", 422, "URL_NOT_ALLOWED");
 	}
 	return false;
+}
+
+/** Logs the error code only (qBittorrent errors carry host and credentials) and returns a safe error. */
+function sanitized(logger: { error: (m: string) => void }, action: string, err: unknown, message: string, type: string) {
+	const e = err as { code?: unknown; name?: unknown };
+	logger.error(`${action} failed: ${String(e?.code ?? e?.name ?? "error")}`);
+	return new Errors.MoleculerError(message, 502, type);
 }
 
 interface QBittorrentCredentials {
@@ -48,6 +56,12 @@ interface AddTorrentParams {
 	torrentToDownload: string;
 	comicObjectId: string;
 	paused?: boolean;
+}
+
+interface ControlParams {
+	hash: string;
+	op: DownloadOp;
+	deleteFiles?: boolean;
 }
 
 interface InfoHashesParams {
@@ -297,6 +311,35 @@ export default class QBittorrentService extends Service {
 						} catch (err) {
 							this.logger.error(err);
 							throw err;
+						}
+					},
+				},
+				// Broker-only (no rest): the Downloads page reads these through core.
+				listDownloads: {
+					handler: async () => {
+						try {
+							await this.broker.call("qbittorrent.loginWithStoredCredentials", {});
+							if (!this.meta) throw Object.assign(new Error("not configured"), { code: "NOT_CONFIGURED" });
+							const rows = await withTimeout(this.meta.torrents.info(), 30_000);
+							return (Array.isArray(rows) ? rows : []).map(toDownload);
+						} catch (err) {
+							throw sanitized(this.logger, "listDownloads", err, "Failed to list downloads", "LIST_DOWNLOADS_FAILED");
+						}
+					},
+				},
+				control: {
+					handler: async (ctx: Context<ControlParams>) => {
+						const { hash, op, deleteFiles = false } = ctx.params;
+						if (!isInfoHash(hash)) throw new Errors.MoleculerClientError("Invalid torrent hash", 422, "INVALID_HASH");
+						if (!isDownloadOp(op)) throw new Errors.MoleculerClientError("Invalid operation", 422, "INVALID_OP");
+						try {
+							await this.broker.call("qbittorrent.loginWithStoredCredentials", {});
+							if (!this.meta) throw Object.assign(new Error("not configured"), { code: "NOT_CONFIGURED" });
+							const t = this.meta.torrents;
+							await withTimeout(op === "delete" ? t.delete(hash, deleteFiles === true) : t[op](hash), 30_000);
+							return { ok: true };
+						} catch (err) {
+							throw sanitized(this.logger, "control", err, "Failed to control download", "CONTROL_DOWNLOAD_FAILED");
 						}
 					},
 				},
